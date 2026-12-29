@@ -15,6 +15,7 @@ export type StageId = (typeof stages)[number]['id']
 export type Language = (typeof languages)[number]
 export type ThemeMode = 'light' | 'dark'
 export type TraceViewMode = 'table' | 'flow'
+export type Difficulty = 'Easy' | 'Medium' | 'Hard'
 export type Message = { role: 'tutor' | 'you'; text: string }
 
 export type ProblemSummary = {
@@ -87,6 +88,28 @@ export type InterviewScorecard = {
   nextSteps: string[]
 }
 
+export type PatternReveal = {
+  patternName: string
+  category: string
+  summary: string
+  connectionToReasoning: string
+  timeComplexity: string
+  spaceComplexity: string
+  recognitionCue: string
+  realWorldExamples: {
+    title: string
+    description: string
+  }[]
+}
+
+export type RecommendedProblem = {
+  title: string
+  difficulty: Difficulty
+  whyRecommended: string
+  statement: string
+  tags: string[]
+}
+
 export type StepAction =
   | 'summarize'
   | 'test-cases'
@@ -96,3 +119,5 @@ export type StepAction =
   | 'validate-optimize'
   | 'validate-plan'
   | 'interview-scorecard'
+  | 'reveal-pattern'
+  | 'recommend-problem'

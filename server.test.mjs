@@ -375,6 +375,61 @@ test('handles /api/step progressive hint ladder and interview scorecard', async 
   assert.equal(scorecardData.result.categories.length, 4)
 })
 
+test('handles /api/step reveal-pattern and recommend-problem without requiring active problem', async () => {
+  generatedText = JSON.stringify({
+    patternName: 'Hash map complement lookup',
+    category: 'Arrays & Hashing',
+    summary: 'Store previously seen values in a constant-time lookup table.',
+    connectionToReasoning: 'Your improved approach replaced the inner scan with a lookup.',
+    timeComplexity: 'O(n)',
+    spaceComplexity: 'O(n)',
+    recognitionCue: 'When searching for a partner value while scanning once, store seen items.',
+    realWorldExamples: [
+      { title: 'Deduplication', description: 'Detect duplicate request IDs in a single pass.' },
+    ],
+  })
+  const revealResponse = await fetch(`${baseUrl}/api/step`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      apiKey: 'test-secret-key',
+      action: 'reveal-pattern',
+      problem: 'Two sum',
+      optimization: 'Use a map of seen numbers.',
+    }),
+  })
+  const revealData = await revealResponse.json()
+  assert.equal(revealResponse.status, 200)
+  assert.equal(revealData.result.patternName, 'Hash map complement lookup')
+  assert.equal(revealData.result.realWorldExamples.length, 1)
+
+  generatedText = JSON.stringify({
+    problems: [
+      {
+        title: 'Valid Anagram',
+        difficulty: 'Easy',
+        whyRecommended: 'Great warm-up for counting items without nested scans.',
+        statement: 'Given two strings s and t, return true if t is an anagram of s.',
+        tags: ['Strings'],
+      },
+    ],
+  })
+  const recommendResponse = await fetch(`${baseUrl}/api/step`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      apiKey: 'test-secret-key',
+      action: 'recommend-problem',
+      difficulty: 'Easy',
+      problem: '',
+    }),
+  })
+  const recommendData = await recommendResponse.json()
+  assert.equal(recommendResponse.status, 200)
+  assert.equal(recommendData.result.problems.length, 1)
+  assert.equal(recommendData.result.problems[0].difficulty, 'Easy')
+})
+
 test('Netlify validate-key handler validates method, JSON, size, and forwards valid requests', async () => {
   const fetchImpl = async (url, options = {}) => {
     assert.equal(url, 'https://generativelanguage.googleapis.com/v1beta/interactions')

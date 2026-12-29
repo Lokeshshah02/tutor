@@ -6,8 +6,11 @@ import {
   type KeyboardEvent,
 } from 'react'
 import { CodeEditor } from './components/CodeEditor'
+import { CommandPalette, type CommandItem } from './components/CommandPalette'
 import { FloatingPanel } from './components/FloatingPanel'
+import { HandTraceContent } from './components/HandTraceContent'
 import { InterviewScorecardModal } from './components/InterviewScorecardModal'
+import { RecommendProblemModal } from './components/RecommendProblemModal'
 import { useFloatingPanel } from './hooks/useFloatingPanel'
 import {
   formatTimer,
@@ -17,6 +20,7 @@ import {
 import {
   stages,
   type BruteForceFeedback,
+  type Difficulty,
   type GeneratedTestCase,
   type HandTrace,
   type InterviewScorecard,
@@ -24,13 +28,16 @@ import {
   type Message,
   type OptimizeFeedback,
   type OptimizeNudge,
+  type PatternReveal,
   type PlanFeedback,
   type ProblemSummary,
+  type RecommendedProblem,
   type StageId,
   type StepAction,
   type ThemeMode,
   type TraceViewMode,
 } from './types'
+import { downloadStudyNotesMarkdown } from './utils/exportMarkdown'
 import './App.css'
 
 const hintLadderMeta = [
@@ -90,6 +97,7 @@ function statusBadgeLabel(status: string) {
 function App() {
   const tutorPanel = useFloatingPanel({ minWidth: 320, minHeight: 380 })
   const codePanel = useFloatingPanel({ minWidth: 380, minHeight: 300 })
+  const tracePanel = useFloatingPanel({ minWidth: 380, minHeight: 300 })
   const interviewTimer = useInterviewTimer(30)
 
   const [theme, setTheme] = useState<ThemeMode>(() => {
@@ -102,6 +110,11 @@ function App() {
   const [interviewModeOpen, setInterviewModeOpen] = useState(false)
   const [scorecardOpen, setScorecardOpen] = useState(false)
   const [scorecard, setScorecard] = useState<InterviewScorecard | null>(null)
+  const [paletteOpen, setPaletteOpen] = useState(false)
+  const [recommendOpen, setRecommendOpen] = useState(false)
+  const [recommendDifficulty, setRecommendDifficulty] = useState<Difficulty>('Medium')
+  const [recommendedProblems, setRecommendedProblems] = useState<RecommendedProblem[]>([])
+  const [isTraceFloating, setIsTraceFloating] = useState(false)
 
   const [activeStage, setActiveStage] = useState<StageId>('rephrase')
   const [visitedStages, setVisitedStages] = useState<StageId[]>(['rephrase'])
@@ -134,6 +147,7 @@ function App() {
   const [language, setLanguage] = useState<Language>('Python')
   const [isCodeFloating, setIsCodeFloating] = useState(false)
   const [revealed, setRevealed] = useState(false)
+  const [patternReveal, setPatternReveal] = useState<PatternReveal | null>(null)
 
   // Step API loading/errors
   const [busyAction, setBusyAction] = useState<StepAction | null>(null)
@@ -185,8 +199,10 @@ function App() {
     optimize: optimizeFeedback !== null,
     pseudocode: planReady || planFeedback?.status === 'ready',
     code: code.trim().length > 0,
-    reveal: revealed,
+    reveal: revealed && patternReveal !== null,
   }
+
+  const anyModalOpen = keyDialogOpen || scorecardOpen || recommendOpen || paletteOpen
 
   useEffect(() => {
     try {
@@ -197,6 +213,61 @@ function App() {
     document.documentElement.dataset.theme = theme
   }, [theme])
 
+  useEffect(() => {
+    function onGlobalKeyDown(event: globalThis.KeyboardEvent) {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
+        event.preventDefault()
+        if (!keyDialogOpen) {
+          setPaletteOpen((current) => !current)
+        }
+        return
+      }
+
+      if (event.key === 'Escape') {
+        if (paletteOpen) {
+          setPaletteOpen(false)
+        } else if (recommendOpen) {
+          setRecommendOpen(false)
+        } else if (scorecardOpen) {
+          setScorecardOpen(false)
+        }
+        return
+      }
+
+      if (
+        anyModalOpen ||
+        event.ctrlKey ||
+        event.metaKey ||
+        event.altKey ||
+        event.shiftKey
+      ) {
+        return
+      }
+
+      const target = event.target
+      if (
+        target instanceof HTMLElement &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return
+      }
+
+      const digit = Number(event.key)
+      if (Number.isInteger(digit) && digit >= 1 && digit <= stages.length) {
+        event.preventDefault()
+        const stage = stages[digit - 1]
+        setActiveStage(stage.id)
+        setVisitedStages((current) => (current.includes(stage.id) ? current : [...current, stage.id]))
+      }
+    }
+
+    window.addEventListener('keydown', onGlobalKeyDown)
+    return () => window.removeEventListener('keydown', onGlobalKeyDown)
+  }, [anyModalOpen, keyDialogOpen, paletteOpen, recommendOpen, scorecardOpen])
+
   function updateProblem(nextProblem: string) {
     setProblem(nextProblem)
     setSummary(null)
@@ -206,6 +277,7 @@ function App() {
     setRevealedExpected([])
     setSelectedTraceCaseIndex(0)
     setHandTrace(null)
+    setIsTraceFloating(false)
     setTraceStep(0)
     setShowAllTraceRows(false)
     setBruteForceFeedback(null)
@@ -213,6 +285,8 @@ function App() {
     setOptimizeFeedback(null)
     setPlanFeedback(null)
     setPlanReady(false)
+    setRevealed(false)
+    setPatternReveal(null)
     setScorecard(null)
     setStepErrors({})
   }
@@ -240,12 +314,13 @@ function App() {
   async function callStep<T>(
     action: StepAction,
     extra: Record<string, unknown> = {},
+    allowEmptyProblem = false,
   ): Promise<T | null> {
     if (!apiKey) {
       openKeyDialog()
       return null
     }
-    if (!problem.trim()) {
+    if (!allowEmptyProblem && !problem.trim()) {
       setStepErrors((current) => ({
         ...current,
         [action]: 'Paste a problem statement in Step 1 first.',
@@ -372,6 +447,69 @@ function App() {
     if (result) {
       setScorecard(result)
     }
+  }
+
+  async function generatePatternReveal() {
+    setRevealed(true)
+    goToStage('reveal')
+    const result = await callStep<PatternReveal>('reveal-pattern', {
+      summary: summary?.summary ?? '',
+      bruteForce: approach.trim(),
+      optimization: optimization.trim(),
+      plan: plan.trim(),
+    })
+    if (result) {
+      setPatternReveal(result)
+    }
+  }
+
+  async function generateRecommendations(difficultyOverride?: Difficulty) {
+    const chosenDifficulty = difficultyOverride ?? recommendDifficulty
+    const result = await callStep<{ problems: RecommendedProblem[] }>(
+      'recommend-problem',
+      { difficulty: chosenDifficulty },
+      true,
+    )
+    if (result?.problems?.length) {
+      setRecommendedProblems(result.problems)
+    }
+  }
+
+  function loadRecommendedProblem(statement: string) {
+    updateProblem(statement)
+    setApproach('')
+    setOptimization('')
+    setPlan('')
+    setCode('')
+    setTraceNotes('')
+    setRecommendOpen(false)
+    goToStage('rephrase')
+  }
+
+  function exportNotes() {
+    downloadStudyNotesMarkdown({
+      problem,
+      summary,
+      testCases: generatedCases,
+      handTrace,
+      traceNotes,
+      approach,
+      bruteForceFeedback,
+      hints,
+      optimization,
+      optimizeFeedback,
+      plan,
+      planFeedback,
+      language,
+      code,
+      patternReveal,
+      scorecard,
+    })
+  }
+
+  function openTraceFloating() {
+    setIsTraceFloating(true)
+    tracePanel.restore()
   }
 
   async function validateOptimization() {
@@ -803,20 +941,12 @@ function App() {
         )
 
       case 'hand-trace': {
-        const visibleRows = handTrace
-          ? showAllTraceRows
-            ? handTrace.rows
-            : handTrace.rows.slice(0, traceStep + 1)
-          : []
-        const activeRow = handTrace ? handTrace.rows[traceStep] : null
-        const atEnd = handTrace ? traceStep >= handTrace.rows.length - 1 : false
-
         return (
           <>
             <div className="section-heading">
               <span className="eyebrow">03 · VISUAL HAND TRACE</span>
               <h2>Step through how the problem unfolds</h2>
-              <p>Generate an interactive step-by-step table to see how state changes at each iteration.</p>
+              <p>Generate an interactive table or flow diagram, and pop it out while coding.</p>
             </div>
             {renderMissingProblemNotice()}
             {generatedCases.length > 0 && (
@@ -841,10 +971,10 @@ function App() {
                 onClick={() => generateHandTrace(selectedTraceCaseIndex)}
               >
                 {busyAction === 'hand-trace'
-                  ? 'Building trace table…'
+                  ? 'Building trace…'
                   : handTrace
                     ? 'Regenerate trace'
-                    : 'Generate hand-trace table'}
+                    : 'Generate hand-trace'}
                 <span aria-hidden="true">→</span>
               </button>
               {handTrace && (
@@ -859,170 +989,50 @@ function App() {
             </div>
             {renderStepError('hand-trace', () => generateHandTrace(selectedTraceCaseIndex))}
             {handTrace && (
-              <div className="trace-board">
-                <div className="trace-topline">
+              isTraceFloating ? (
+                <div className="docked-placeholder">
+                  <span className="sparkle" aria-hidden="true">⇄</span>
                   <div>
-                    <span className="trace-dot" />
-                    <strong>{handTrace.title}</strong>
+                    <strong>Hand trace is floating</strong>
+                    <p>Keep it pinned beside the code editor while you implement your solution.</p>
                   </div>
-                  <div className="trace-topline-actions">
-                    <div className="trace-view-toggle" role="group" aria-label="Trace view mode">
-                      <button
-                        className={`view-toggle-btn${traceViewMode === 'table' ? ' active' : ''}`}
-                        type="button"
-                        aria-pressed={traceViewMode === 'table'}
-                        onClick={() => setTraceViewMode('table')}
-                      >
-                        Table
-                      </button>
-                      <button
-                        className={`view-toggle-btn${traceViewMode === 'flow' ? ' active' : ''}`}
-                        type="button"
-                        aria-pressed={traceViewMode === 'flow'}
-                        onClick={() => setTraceViewMode('flow')}
-                      >
-                        Flow cards
-                      </button>
-                    </div>
-                    <button
-                      className="text-button"
-                      type="button"
-                      onClick={() => setShowAllTraceRows((current) => !current)}
-                    >
-                      {showAllTraceRows ? 'Step mode' : 'Show all'}
-                    </button>
-                    <button
-                      className="text-button"
-                      type="button"
-                      onClick={() => {
-                        setShowAllTraceRows(false)
-                        setTraceStep(0)
-                      }}
-                    >
-                      Reset
-                    </button>
-                  </div>
-                </div>
-                {handTrace.summary && <p className="trace-summary">{handTrace.summary}</p>}
-                {traceViewMode === 'table' ? (
-                  <div className="trace-table-wrap">
-                    <table className="trace-table">
-                      <thead>
-                        <tr>
-                          <th>#</th>
-                          <th>Action</th>
-                          {handTrace.columns.map((column) => (
-                            <th key={column}>{column}</th>
-                          ))}
-                          <th>Why</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {visibleRows.map((row, index) => {
-                          const isCurrent = !showAllTraceRows && index === traceStep
-                          return (
-                            <tr
-                              key={`${index}-${row.action}`}
-                              className={isCurrent ? 'trace-row-active' : undefined}
-                              onClick={() => {
-                                setShowAllTraceRows(false)
-                                setTraceStep(index)
-                              }}
-                            >
-                              <td className="trace-step-num">{index + 1}</td>
-                              <td className="trace-action-cell">{row.action}</td>
-                              {handTrace.columns.map((_, colIndex) => (
-                                <td key={colIndex} className="trace-state-cell">
-                                  {row.cells[colIndex] ?? '—'}
-                                </td>
-                              ))}
-                              <td className="trace-note-cell">{row.note}</td>
-                            </tr>
-                          )
-                        })}
-                      </tbody>
-                    </table>
-                  </div>
-                ) : (
-                  <div className="trace-flow-list">
-                    {visibleRows.map((row, index) => {
-                      const isCurrent = !showAllTraceRows && index === traceStep
-                      return (
-                        <div className="trace-flow-item" key={`${index}-${row.action}`}>
-                          <button
-                            type="button"
-                            className={`trace-flow-card${isCurrent ? ' active' : ''}`}
-                            onClick={() => {
-                              setShowAllTraceRows(false)
-                              setTraceStep(index)
-                            }}
-                          >
-                            <div className="trace-flow-head">
-                              <span className="case-number">{String(index + 1).padStart(2, '0')}</span>
-                              <strong>{row.action}</strong>
-                            </div>
-                            <div className="trace-flow-states">
-                              {handTrace.columns.map((column, colIndex) => (
-                                <div className="trace-flow-state" key={column}>
-                                  <span>{column}</span>
-                                  <code>{row.cells[colIndex] ?? '—'}</code>
-                                </div>
-                              ))}
-                            </div>
-                            {row.note && <p className="trace-flow-note">{row.note}</p>}
-                          </button>
-                          {index < visibleRows.length - 1 && (
-                            <span className="trace-flow-arrow" aria-hidden="true">↓</span>
-                          )}
-                        </div>
-                      )
-                    })}
-                  </div>
-                )}
-                <div className="trace-action">
-                  <div className="trace-step-controls">
+                  <div className="stage-actions">
                     <button
                       className="button button-small"
                       type="button"
-                      disabled={showAllTraceRows || traceStep === 0}
-                      onClick={() => setTraceStep((current) => Math.max(0, current - 1))}
+                      onClick={() => tracePanel.restore()}
                     >
-                      ← Prev
+                      Show trace
                     </button>
-                    <span className="trace-counter">
-                      {showAllTraceRows
-                        ? `All ${handTrace.rows.length} steps shown`
-                        : `Step ${traceStep + 1} of ${handTrace.rows.length}`}
-                    </span>
-                    {!atEnd && !showAllTraceRows ? (
-                      <button
-                        className="button button-primary"
-                        type="button"
-                        onClick={() =>
-                          setTraceStep((current) =>
-                            Math.min(handTrace.rows.length - 1, current + 1),
-                          )
-                        }
-                      >
-                        Next step <span aria-hidden="true">→</span>
-                      </button>
-                    ) : (
-                      <button
-                        className="button button-primary"
-                        type="button"
-                        onClick={() => goToStage('brute-force')}
-                      >
-                        Try a first approach <span aria-hidden="true">→</span>
-                      </button>
-                    )}
+                    <button
+                      className="button button-primary"
+                      type="button"
+                      onClick={() => setIsTraceFloating(false)}
+                    >
+                      Dock inline
+                    </button>
                   </div>
                 </div>
-                {activeRow && !showAllTraceRows && (
-                  <div className="trace-feedback">
-                    <strong>Step {traceStep + 1}:</strong> {activeRow.note}
-                  </div>
-                )}
-              </div>
+              ) : (
+                <HandTraceContent
+                  handTrace={handTrace}
+                  traceViewMode={traceViewMode}
+                  traceStep={traceStep}
+                  showAllTraceRows={showAllTraceRows}
+                  onChangeViewMode={setTraceViewMode}
+                  onChangeStep={(step) => {
+                    setShowAllTraceRows(false)
+                    setTraceStep(step)
+                  }}
+                  onToggleShowAll={() => setShowAllTraceRows((current) => !current)}
+                  onReset={() => {
+                    setShowAllTraceRows(false)
+                    setTraceStep(0)
+                  }}
+                  onNextStage={() => goToStage('brute-force')}
+                  onPopOut={openTraceFloating}
+                />
+              )
             )}
             <div className="writing-form trace-scratchpad">
               <label htmlFor="trace-notes">Your own trace notes (optional)</label>
@@ -1377,31 +1387,36 @@ function App() {
           <>
             <div className="section-heading">
               <span className="eyebrow">08 · CONNECT THE DOTS</span>
-              <h2>Pattern reveal</h2>
+              <h2>Pattern reveal &amp; study notes</h2>
               <p>
                 {revealed
-                  ? 'Reveal is unlocked. The tutor can now name the formal pattern and give real-world examples.'
+                  ? 'Reveal is unlocked. Generate a structured breakdown and export your session notes as Markdown.'
                   : 'Pattern names stay withheld until you explicitly unlock reveal.'}
               </p>
             </div>
             {revealed ? (
-              <div className="pattern-card">
-                <span className="feedback-label">Reveal unlocked</span>
-                <p>
-                  Ask your tutor to explain the formal pattern behind your problem,
-                  connect it to the reasoning you used, and share practical engineering examples.
-                </p>
-                <div className="stage-actions">
+              <>
+                <div className="stage-actions section-actions-top">
                   <button
                     className="button button-primary"
                     type="button"
-                    onClick={() =>
-                      askTutor(
-                        'Now that reveal is unlocked, name the formal pattern behind my problem, connect it to my reasoning, and share practical software examples.',
-                      )
-                    }
+                    disabled={!hasProblem || busyAction !== null}
+                    onClick={generatePatternReveal}
                   >
-                    Ask tutor to explain the pattern <span aria-hidden="true">→</span>
+                    {busyAction === 'reveal-pattern'
+                      ? 'Building reveal card…'
+                      : patternReveal
+                        ? 'Regenerate reveal card'
+                        : 'Generate reveal card'}
+                    <span aria-hidden="true">→</span>
+                  </button>
+                  <button
+                    className="button button-small"
+                    type="button"
+                    disabled={!hasProblem}
+                    onClick={exportNotes}
+                  >
+                    Download study notes (.md)
                   </button>
                   <button
                     className="text-button"
@@ -1411,17 +1426,91 @@ function App() {
                     Lock reveal again
                   </button>
                 </div>
-              </div>
+                {renderStepError('reveal-pattern', generatePatternReveal)}
+                {patternReveal ? (
+                  <div className="reveal-card-wrap">
+                    <div className="pattern-card">
+                      <span className="feedback-label">{patternReveal.category}</span>
+                      <h3>{patternReveal.patternName}</h3>
+                      <div className="complexity-metrics inline-complexity">
+                        <span className="complexity-badge">
+                          Time: <strong>{patternReveal.timeComplexity}</strong>
+                        </span>
+                        <span className="complexity-badge">
+                          Space: <strong>{patternReveal.spaceComplexity}</strong>
+                        </span>
+                      </div>
+                      <p>{patternReveal.summary}</p>
+                      {patternReveal.connectionToReasoning && (
+                        <p className="feedback-detail">
+                          <strong>How your reasoning fits:</strong> {patternReveal.connectionToReasoning}
+                        </p>
+                      )}
+                    </div>
+                    {patternReveal.realWorldExamples.length > 0 && (
+                      <div className="transfer-grid">
+                        {patternReveal.realWorldExamples.map((example, index) => (
+                          <article key={`${example.title}-${index}`}>
+                            <span>{String(index + 1).padStart(2, '0')}</span>
+                            <h3>{example.title}</h3>
+                            <p>{example.description}</p>
+                          </article>
+                        ))}
+                      </div>
+                    )}
+                    {patternReveal.recognitionCue && (
+                      <div className="coach-note">
+                        <span className="note-icon" aria-hidden="true">✦</span>
+                        <p><strong>Recognition cue:</strong> {patternReveal.recognitionCue}</p>
+                      </div>
+                    )}
+                    <div className="stage-actions">
+                      <button
+                        className="button button-small"
+                        type="button"
+                        onClick={() => setRecommendOpen(true)}
+                      >
+                        Try a similar problem →
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="pattern-card">
+                    <span className="feedback-label">Reveal unlocked</span>
+                    <p>
+                      Click <strong>Generate reveal card</strong> for a structured breakdown with complexity,
+                      recognition cues, and real-world software examples—or export your notes right away.
+                    </p>
+                  </div>
+                )}
+              </>
             ) : (
               <div className="locked-card">
-                <p>Ready to see the underlying pattern name and real-world applications?</p>
-                <button
-                  className="button button-primary"
-                  type="button"
-                  onClick={() => setRevealed(true)}
-                >
-                  Unlock pattern reveal <span aria-hidden="true">→</span>
-                </button>
+                <p>Ready to see the underlying pattern name, complexity summary, and real-world applications?</p>
+                <div className="stage-actions">
+                  <button
+                    className="button button-primary"
+                    type="button"
+                    onClick={() => {
+                      if (hasProblem && apiKey && !patternReveal) {
+                        void generatePatternReveal()
+                      } else {
+                        setRevealed(true)
+                      }
+                    }}
+                  >
+                    Unlock pattern reveal <span aria-hidden="true">→</span>
+                  </button>
+                  {hasProblem && (
+                    <button
+                      className="button button-small"
+                      type="button"
+                      onClick={exportNotes}
+                    >
+                      Download notes (.md)
+                    </button>
+                  )}
+                </div>
               </div>
             )}
           </>
@@ -1429,9 +1518,93 @@ function App() {
     }
   }
 
+  const commandItems: CommandItem[] = [
+    ...stages.map((stage, index) => ({
+      id: `stage-${stage.id}`,
+      label: `${stage.number} · ${stage.label}`,
+      group: 'Steps',
+      shortcut: String(index + 1),
+      action: () => goToStage(stage.id),
+    })),
+    {
+      id: 'recommend',
+      label: 'Recommend a new or similar problem',
+      group: 'Practice',
+      action: () => setRecommendOpen(true),
+    },
+    {
+      id: 'toggle-code-float',
+      label: isCodeFloating ? 'Dock code editor inline' : 'Pop out floating code editor',
+      group: 'Workspace',
+      action: () => {
+        if (isCodeFloating) {
+          setIsCodeFloating(false)
+        } else {
+          openCodeFloating()
+        }
+      },
+    },
+    ...(handTrace
+      ? [
+          {
+            id: 'toggle-trace-float',
+            label: isTraceFloating ? 'Dock hand trace inline' : 'Pop out floating hand trace',
+            group: 'Workspace',
+            action: () => {
+              if (isTraceFloating) {
+                setIsTraceFloating(false)
+              } else {
+                openTraceFloating()
+              }
+            },
+          },
+        ]
+      : []),
+    {
+      id: 'toggle-theme',
+      label: theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme',
+      group: 'Workspace',
+      action: () => setTheme((current) => (current === 'dark' ? 'light' : 'dark')),
+    },
+    {
+      id: 'toggle-interview',
+      label: interviewModeOpen ? 'Hide mock interview timer' : 'Open mock interview timer',
+      group: 'Interview',
+      action: () => setInterviewModeOpen((current) => !current),
+    },
+    {
+      id: 'toggle-sidebar',
+      label: isSidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar',
+      group: 'Workspace',
+      action: () => setIsSidebarCollapsed((current) => !current),
+    },
+    {
+      id: 'reveal-pattern',
+      label: revealed ? 'Open pattern reveal card' : 'Unlock pattern reveal',
+      group: 'Practice',
+      action: () => {
+        if (hasProblem && apiKey && !patternReveal) {
+          void generatePatternReveal()
+        } else {
+          revealPattern()
+        }
+      },
+    },
+    ...(hasProblem
+      ? [
+          {
+            id: 'export-md',
+            label: 'Download study notes (.md)',
+            group: 'Export',
+            action: exportNotes,
+          },
+        ]
+      : []),
+  ]
+
   return (
     <>
-      <div className="app-shell" data-theme={theme} style={textScaleStyle} inert={keyDialogOpen || scorecardOpen}>
+      <div className="app-shell" data-theme={theme} style={textScaleStyle} inert={anyModalOpen}>
         <aside id="learning-sidebar" className={`sidebar${isSidebarCollapsed ? ' collapsed' : ''}`}>
           <a className="brand" href="#" aria-label="Stepwise home">
             <span className="brand-mark" aria-hidden="true">s</span>
@@ -1458,6 +1631,16 @@ function App() {
               )
             })}
           </nav>
+          <button
+            className="sidebar-recommend-button"
+            type="button"
+            onClick={() => setRecommendOpen(true)}
+            aria-label="Recommend a new problem"
+            title="Recommend a new problem"
+          >
+            <span className="recommend-icon" aria-hidden="true">✦</span>
+            <span>Recommend problem</span>
+          </button>
           <div className="sidebar-bottom">
             <div className="progress-label">
               <span>STAGES COMPLETED</span>
@@ -1530,6 +1713,15 @@ function App() {
                   title="Increase text size"
                 >+</button>
               </div>
+              <button
+                className="command-trigger-button"
+                type="button"
+                onClick={() => setPaletteOpen(true)}
+                aria-label="Open command palette"
+                title="Command palette (Ctrl+K)"
+              >
+                <span aria-hidden="true">⌘K</span>
+              </button>
               <button
                 className={`interview-toggle-button${interviewModeOpen || interviewTimer.isRunning ? ' active' : ''}`}
                 type="button"
@@ -1787,10 +1979,64 @@ function App() {
                   </div>
                 </FloatingPanel>
               )}
+
+              {isTraceFloating && handTrace && (
+                <FloatingPanel
+                  controller={tracePanel}
+                  className="trace-floating-panel"
+                  ariaLabel="Floating hand trace"
+                  panelName="hand trace panel"
+                  icon="⇄"
+                  title="Hand trace"
+                  subtitle={handTrace.title}
+                  launcherLabel="Hand trace"
+                  launcherClassName="trace-launcher"
+                >
+                  <div className="trace-floating-body">
+                    <HandTraceContent
+                      handTrace={handTrace}
+                      traceViewMode={traceViewMode}
+                      traceStep={traceStep}
+                      showAllTraceRows={showAllTraceRows}
+                      isFloating
+                      onChangeViewMode={setTraceViewMode}
+                      onChangeStep={(step) => {
+                        setShowAllTraceRows(false)
+                        setTraceStep(step)
+                      }}
+                      onToggleShowAll={() => setShowAllTraceRows((current) => !current)}
+                      onReset={() => {
+                        setShowAllTraceRows(false)
+                        setTraceStep(0)
+                      }}
+                      onDock={() => setIsTraceFloating(false)}
+                    />
+                  </div>
+                </FloatingPanel>
+              )}
             </div>
           </main>
         </div>
       </div>
+
+      <CommandPalette
+        open={paletteOpen}
+        items={commandItems}
+        onClose={() => setPaletteOpen(false)}
+      />
+
+      <RecommendProblemModal
+        open={recommendOpen}
+        hasCurrentProblem={hasProblem}
+        difficulty={recommendDifficulty}
+        loading={busyAction === 'recommend-problem'}
+        error={stepErrors['recommend-problem']}
+        problems={recommendedProblems}
+        onSelectDifficulty={setRecommendDifficulty}
+        onGenerate={() => generateRecommendations()}
+        onLoadProblem={loadRecommendedProblem}
+        onClose={() => setRecommendOpen(false)}
+      />
 
       <InterviewScorecardModal
         open={scorecardOpen}
