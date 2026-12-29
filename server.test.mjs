@@ -10,7 +10,7 @@ import {
 import { config as validateKeyConfig } from './netlify/functions/validate-key.mjs'
 import { config as chatConfig } from './netlify/functions/chat.mjs'
 
-let generatedText = 'Which ingredient becomes available next?'
+let generatedText = 'What input changes first as you trace an example?'
 let geminiCalls = 0
 let lastGeminiUrl
 let lastGeminiRequest
@@ -112,8 +112,8 @@ test('shows Gemini key errors and redacts the submitted key', async () => {
   assert.equal(result.error.includes('test-secret-key'), false)
 })
 
-test('sends chat history and stage context to Gemini', async () => {
-  generatedText = 'Which ingredient in your list could unlock a recipe?'
+test('sends chat history, custom problem, and stage context without hardcoded exercises', async () => {
+  generatedText = 'Which part of your scan gets repeated?'
   const response = await fetch(`${baseUrl}/api/chat`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
@@ -123,14 +123,14 @@ test('sends chat history and stage context to Gemini', async () => {
         stage: 'optimize',
         stageLabel: 'Find a better way',
         revealUnlocked: false,
-        planValidated: false,
-        problem: 'Recipe dependency practice',
-        initialApproach: 'Repeatedly check each recipe.',
+        planReady: false,
+        language: 'Python',
+        problem: 'Find two numbers in an array that add up to a target.',
+        notes: 'Nested loops check every pair.',
+        initialApproach: 'Use two loops.',
         pseudocode: '',
-        handTraceStep: 2,
-        completedCases: ['A chain that works'],
       },
-      history: [{ role: 'user', text: 'I checked each recipe.' }],
+      history: [{ role: 'user', text: 'I tried nested loops.' }],
       userMessage: 'What should I think about next?',
     }),
   })
@@ -141,68 +141,22 @@ test('sends chat history and stage context to Gemini', async () => {
   assert.equal(lastGeminiHeaders['Api-Revision'], '2026-05-20')
   assert.equal(lastGeminiRequest.model, 'gemini-3.5-flash-lite')
   assert.equal(lastGeminiRequest.store, false)
-  assert.match(lastGeminiRequest.input, /Learner: I checked each recipe\./)
+  assert.match(lastGeminiRequest.input, /Learner: I tried nested loops\./)
   assert.match(lastGeminiRequest.input, /Learner: What should I think about next\?$/)
-  assert.match(
-    lastGeminiRequest.system_instruction,
-    /Current-stage guidance:/,
-  )
-  assert.match(
-    lastGeminiRequest.system_instruction,
-    /Answer unrelated general questions directly/,
-  )
-  assert.match(
-    lastGeminiRequest.system_instruction,
-    /"stage":"optimize"/,
-  )
+  assert.match(lastGeminiRequest.system_instruction, /Current-stage guidance:/)
+  assert.match(lastGeminiRequest.system_instruction, /"stage":"optimize"/)
+  assert.match(lastGeminiRequest.system_instruction, /Find two numbers in an array/)
+  assert.equal(/recipe|ingredient|suppl|topological|kahn/i.test(lastGeminiRequest.system_instruction), false)
 })
 
-test('blocks a reply that reveals the pattern before the learner asks', async () => {
-  generatedText = 'The pattern is topological sort.'
+test('omits problem context and instructs direct answers when no problem is entered', async () => {
+  generatedText = '```js\nfunction debounce(fn) { return fn }\n```'
   const response = await fetch(`${baseUrl}/api/chat`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({
       apiKey: 'test-secret-key',
-      context: {
-        stage: 'brute-force',
-        stageLabel: 'Try a first approach',
-        revealUnlocked: false,
-      },
-      history: [],
-      userMessage: 'What is the pattern?',
-    }),
-  })
-
-  assert.equal(response.status, 502)
-  assert.match((await response.json()).error, /hidden pattern/)
-})
-
-test('blocks recipe solution code before the code stage', async () => {
-  generatedText = '```python\ndef find_all_recipes(recipes, ingredients, supplies):\n    return []\n```'
-  const response = await fetch(`${baseUrl}/api/chat`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({
-      apiKey: 'test-secret-key',
-      context: { stage: 'pseudocode', revealUnlocked: false, planValidated: false },
-      history: [],
-      userMessage: 'Give me the solution.',
-    }),
-  })
-
-  assert.equal(response.status, 502)
-  assert.match((await response.json()).error, /solution code/)
-})
-
-test('allows code for an unrelated general question before the code stage', async () => {
-  generatedText = '```js\nfunction debounce(callback) { return callback }\n```'
-  const response = await fetch(`${baseUrl}/api/chat`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({
-      apiKey: 'test-secret-key',
-      context: { stage: 'brute-force', revealUnlocked: false, planValidated: false },
+      context: { stage: 'brute-force', revealUnlocked: false, planReady: false, problem: '' },
       history: [],
       userMessage: 'Show me a small debounce example for a search field.',
     }),
@@ -210,6 +164,9 @@ test('allows code for an unrelated general question before the code stage', asyn
 
   assert.equal(response.status, 200)
   assert.equal((await response.json()).reply, generatedText)
+  assert.match(lastGeminiRequest.system_instruction, /No problem statement is currently entered/)
+  assert.equal(lastGeminiRequest.system_instruction.includes('"problem"'), false)
+  assert.equal(/recipe|ingredient|suppl/i.test(lastGeminiRequest.system_instruction), false)
 })
 
 test('Netlify functions export the expected /api routes', () => {
@@ -263,7 +220,7 @@ test('Netlify chat handler returns tutor replies via shared Gemini logic', async
       status: 'completed',
       steps: [{
         type: 'model_output',
-        content: [{ type: 'text', text: 'What is waiting on flour?' }],
+        content: [{ type: 'text', text: 'What repeats in your current approach?' }],
       }],
     }),
     { status: 200, headers: { 'content-type': 'application/json' } },
@@ -274,12 +231,12 @@ test('Netlify chat handler returns tutor replies via shared Gemini logic', async
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({
       apiKey: 'test-secret-key',
-      context: { stage: 'optimize', revealUnlocked: false, planValidated: false },
+      context: { stage: 'optimize', revealUnlocked: false, planReady: false },
       history: [],
       userMessage: 'Hint please',
     }),
   }))
 
   assert.equal(response.status, 200)
-  assert.deepEqual(await response.json(), { reply: 'What is waiting on flour?' })
+  assert.deepEqual(await response.json(), { reply: 'What repeats in your current approach?' })
 })

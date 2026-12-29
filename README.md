@@ -1,9 +1,10 @@
 # Stepwise — Socratic DSA Tutor
 
-A responsive React + TypeScript learning workspace built with Vite and an
-Express server. The tutor uses Gemini's Interactions API with
-`gemini-3.5-flash-lite` for contextual replies while the app tracks the
-learner's current stage and session progress.
+A responsive React + TypeScript general-purpose Socratic learning workspace
+built with Vite, Express, and Netlify Functions. The tutor uses Gemini's
+Interactions API with `gemini-3.5-flash-lite` for contextual replies while you
+work through any problem statement step by step—or ask general questions with
+no active problem loaded.
 
 The top-bar text-size controls adjust the whole app, the tutor, or the
 sidebar and learning content independently. The learning sidebar can also be
@@ -19,17 +20,18 @@ npm run dev
 On first launch, enter a Gemini API key from
 [Google AI Studio](https://aistudio.google.com/app/apikey). The app checks the
 key before opening the tutor. The key is kept in browser memory, sent only to
-the local Express server, and forwarded to Google in a request header. It is
-not written to local storage, files, or logs, and is cleared when the page is
-reloaded. Do not paste the key into chat or commit it.
+the server, and forwarded to Google in a request header. It is not written to
+local storage, files, or logs, and is cleared when the page is reloaded. Do not
+paste the key into chat or commit it.
 If Google rejects the key, the dialog displays the provider's error detail
 while redacting the submitted key.
 
-The Express endpoint sends the active stage, session progress, recent chat
-history, and learner notes to Gemini on each chat request. Interactions use
-`store: false`; the app supplies its in-memory chat history on every turn. The
-system instruction asks Gemini to answer unrelated general questions normally
-while preserving the exercise's staged hints and reveal gate.
+Each chat request sends your current stage, optional problem statement, stage
+notes, and recent in-memory chat history to Gemini with `store: false`. No
+problem is hardcoded—when the problem field is empty, Gemini answers questions
+directly without inventing an exercise. When a problem is entered, the system
+instruction asks Gemini to withhold pattern names and full solution code until
+you unlock reveal.
 
 ## Build and run in production mode
 
@@ -59,6 +61,5 @@ npm test
 npm run lint
 ```
 
-The browser checklist for pseudocode is intentionally lightweight and does not
-prove correctness. Gemini replies are also subject to model limitations; review
-generated explanations and code.
+Gemini replies are subject to model limitations; review generated explanations
+and code.

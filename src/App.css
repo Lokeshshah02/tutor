@@ -1027,6 +1027,22 @@ main {
   color: #a2aaa4;
 }
 
+.stage-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 14px;
+  margin-top: 4px;
+}
+
+.source-tag-button {
+  margin-left: auto;
+}
+
+.code-controls {
+  margin-bottom: 12px;
+}
+
 .writing-form > .button {
   justify-self: start;
 }
@@ -1095,6 +1111,11 @@ main {
   color: #818b83;
   background: #fafbfa;
   font-size: calc(var(--text-scale, 1) * 11px);
+}
+
+.locked-card p {
+  margin: 0 0 12px;
+  line-height: 1.6;
 }
 
 .code-card {
