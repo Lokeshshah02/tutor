@@ -208,6 +208,16 @@ function apiErrorMessage(payload: unknown, fallback: string) {
   return fallback
 }
 
+async function readApiPayload(response: Response): Promise<unknown> {
+  const contentType = response.headers.get('content-type') ?? ''
+  if (!contentType.includes('application/json')) {
+    throw new Error(
+      'The API endpoint returned an unexpected non-JSON response. Make sure the backend or Netlify Functions are deployed and handling /api routes.',
+    )
+  }
+  return response.json()
+}
+
 function App() {
   const tutorPanelRef = useRef<HTMLElement | null>(null)
   const tutorDragRef = useRef<TutorDrag | null>(null)
@@ -540,7 +550,7 @@ function App() {
         body: JSON.stringify({ apiKey: key }),
         signal: AbortSignal.timeout(15_000),
       })
-      const payload: unknown = await response.json()
+      const payload = await readApiPayload(response)
       if (!response.ok) {
         throw new Error(apiErrorMessage(payload, 'Gemini could not validate this key.'))
       }
@@ -610,7 +620,7 @@ function App() {
         }),
         signal: AbortSignal.timeout(45_000),
       })
-      const payload: unknown = await response.json()
+      const payload = await readApiPayload(response)
       if (!response.ok) {
         throw new Error(apiErrorMessage(payload, 'Gemini could not answer. Please try again.'))
       }

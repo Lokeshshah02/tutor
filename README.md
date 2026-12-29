@@ -41,6 +41,17 @@ npm start
 The server serves the production build and the `/api` endpoints on port 3001
 by default. Set `PORT` and `HOST` as needed when deploying.
 
+## Deploy on Netlify
+
+Netlify serves static builds from `dist/` and does not run `server.mjs`.
+This repo includes `netlify.toml` and Netlify Functions under
+`netlify/functions/` (`validate-key.mjs` and `chat.mjs`) that reuse the shared
+handlers in `lib/tutor-api.mjs` at `/api/validate-key` and `/api/chat`.
+
+Note: Netlify's free plan limits synchronous functions to 10 seconds. If Gemini
+chat replies ever time out on Netlify, deploy `server.mjs` on a Node host (such
+as Render, Railway, or Fly.io) instead.
+
 ## Checks
 
 ```sh

@@ -1,6 +1,14 @@
 import assert from 'node:assert/strict'
 import { after, before, test } from 'node:test'
 import { createApp } from './server.mjs'
+import {
+  MAX_BODY_BYTES,
+  createNetlifyHandler,
+  handleChat,
+  handleValidateKey,
+} from './lib/tutor-api.mjs'
+import { config as validateKeyConfig } from './netlify/functions/validate-key.mjs'
+import { config as chatConfig } from './netlify/functions/chat.mjs'
 
 let generatedText = 'Which ingredient becomes available next?'
 let geminiCalls = 0
@@ -202,4 +210,76 @@ test('allows code for an unrelated general question before the code stage', asyn
 
   assert.equal(response.status, 200)
   assert.equal((await response.json()).reply, generatedText)
+})
+
+test('Netlify functions export the expected /api routes', () => {
+  assert.equal(validateKeyConfig.path, '/api/validate-key')
+  assert.equal(chatConfig.path, '/api/chat')
+})
+
+test('Netlify validate-key handler validates method, JSON, size, and forwards valid requests', async () => {
+  const fetchImpl = async (url, options = {}) => {
+    assert.equal(url, 'https://generativelanguage.googleapis.com/v1beta/interactions')
+    assert.equal(options.headers['x-goog-api-key'], 'test-secret-key')
+    return new Response(
+      JSON.stringify({ id: 'key-check', status: 'completed', steps: [] }),
+      { status: 200, headers: { 'content-type': 'application/json' } },
+    )
+  }
+  const handler = createNetlifyHandler(handleValidateKey, { fetchImpl })
+
+  const getResponse = await handler(new Request('https://example.netlify.app/api/validate-key'))
+  assert.equal(getResponse.status, 405)
+  assert.equal(getResponse.headers.get('x-content-type-options'), 'nosniff')
+  assert.equal(getResponse.headers.get('referrer-policy'), 'no-referrer')
+
+  const badJsonResponse = await handler(new Request('https://example.netlify.app/api/validate-key', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: '{not-json',
+  }))
+  assert.equal(badJsonResponse.status, 400)
+
+  const oversizedResponse = await handler(new Request('https://example.netlify.app/api/validate-key', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: 'x'.repeat(MAX_BODY_BYTES + 1),
+  }))
+  assert.equal(oversizedResponse.status, 413)
+
+  const okResponse = await handler(new Request('https://example.netlify.app/api/validate-key', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ apiKey: 'test-secret-key' }),
+  }))
+  assert.equal(okResponse.status, 200)
+  assert.deepEqual(await okResponse.json(), { model: 'gemini-3.5-flash-lite' })
+})
+
+test('Netlify chat handler returns tutor replies via shared Gemini logic', async () => {
+  const fetchImpl = async () => new Response(
+    JSON.stringify({
+      id: 'interaction-netlify-id',
+      status: 'completed',
+      steps: [{
+        type: 'model_output',
+        content: [{ type: 'text', text: 'What is waiting on flour?' }],
+      }],
+    }),
+    { status: 200, headers: { 'content-type': 'application/json' } },
+  )
+  const handler = createNetlifyHandler(handleChat, { fetchImpl })
+  const response = await handler(new Request('https://example.netlify.app/api/chat', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      apiKey: 'test-secret-key',
+      context: { stage: 'optimize', revealUnlocked: false, planValidated: false },
+      history: [],
+      userMessage: 'Hint please',
+    }),
+  }))
+
+  assert.equal(response.status, 200)
+  assert.deepEqual(await response.json(), { reply: 'What is waiting on flour?' })
 })
