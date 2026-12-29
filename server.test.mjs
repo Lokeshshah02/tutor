@@ -279,7 +279,7 @@ test('rejects invalid /api/step requests and malformed model JSON', async () => 
   assert.equal(badOutput.status, 502)
 })
 
-test('Netlify step handler returns structured validation feedback', async () => {
+test('Netlify step handler returns structured validation feedback with complexity', async () => {
   const fetchImpl = async () => new Response(
     JSON.stringify({
       id: 'interaction-step-id',
@@ -292,6 +292,8 @@ test('Netlify step handler returns structured validation feedback', async () => 
             status: 'solid',
             feedback: 'Nested loops find the right pair.',
             bottleneck: 'Checks every pair repeatedly.',
+            timeComplexity: 'O(n^2)',
+            spaceComplexity: 'O(1)',
             guidingQuestion: 'What lookup are you repeating?',
           }),
         }],
@@ -314,6 +316,63 @@ test('Netlify step handler returns structured validation feedback', async () => 
   assert.equal(response.status, 200)
   const data = await response.json()
   assert.equal(data.result.status, 'solid')
+  assert.equal(data.result.timeComplexity, 'O(n^2)')
+  assert.equal(data.result.spaceComplexity, 'O(1)')
+})
+
+test('handles /api/step progressive hint ladder and interview scorecard', async () => {
+  generatedText = JSON.stringify({
+    level: 2,
+    label: 'Key idea',
+    hint: 'Track values you have already scanned so you can check complements directly.',
+    question: 'What information would you store for each visited number?',
+  })
+  const hintResponse = await fetch(`${baseUrl}/api/step`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      apiKey: 'test-secret-key',
+      action: 'nudge-optimize',
+      problem: 'Two sum',
+      bruteForce: 'Nested loops',
+      hintLevel: 2,
+      previousHints: ['Level 1 (Direction): Avoid rescanning earlier numbers.'],
+    }),
+  })
+  const hintData = await hintResponse.json()
+  assert.equal(hintResponse.status, 200)
+  assert.equal(hintData.result.level, 2)
+  assert.equal(hintData.result.label, 'Key idea')
+
+  generatedText = JSON.stringify({
+    overallScore: 84,
+    summary: 'Strong reasoning from brute force to an improved lookup approach.',
+    categories: [
+      { name: 'Problem understanding', score: 4, note: 'Clear restatement.' },
+      { name: 'Edge cases', score: 4, note: 'Covered duplicates.' },
+      { name: 'Complexity reasoning', score: 5, note: 'Identified O(n^2) to O(n).' },
+      { name: 'Code clarity', score: 4, note: 'Readable structure.' },
+    ],
+    strengths: ['Good trade-off explanation'],
+    nextSteps: ['Write explicit bounds checks'],
+  })
+  const scorecardResponse = await fetch(`${baseUrl}/api/step`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      apiKey: 'test-secret-key',
+      action: 'interview-scorecard',
+      problem: 'Two sum',
+      bruteForce: 'Nested loops',
+      optimization: 'Single pass lookup',
+      hintsUsed: 1,
+      elapsedSeconds: 420,
+    }),
+  })
+  const scorecardData = await scorecardResponse.json()
+  assert.equal(scorecardResponse.status, 200)
+  assert.equal(scorecardData.result.overallScore, 84)
+  assert.equal(scorecardData.result.categories.length, 4)
 })
 
 test('Netlify validate-key handler validates method, JSON, size, and forwards valid requests', async () => {

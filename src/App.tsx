@@ -1,4 +1,5 @@
 import {
+  useEffect,
   useState,
   type CSSProperties,
   type FormEvent,
@@ -6,12 +7,19 @@ import {
 } from 'react'
 import { CodeEditor } from './components/CodeEditor'
 import { FloatingPanel } from './components/FloatingPanel'
+import { InterviewScorecardModal } from './components/InterviewScorecardModal'
 import { useFloatingPanel } from './hooks/useFloatingPanel'
+import {
+  formatTimer,
+  interviewPresets,
+  useInterviewTimer,
+} from './hooks/useInterviewTimer'
 import {
   stages,
   type BruteForceFeedback,
   type GeneratedTestCase,
   type HandTrace,
+  type InterviewScorecard,
   type Language,
   type Message,
   type OptimizeFeedback,
@@ -20,8 +28,16 @@ import {
   type ProblemSummary,
   type StageId,
   type StepAction,
+  type ThemeMode,
+  type TraceViewMode,
 } from './types'
 import './App.css'
+
+const hintLadderMeta = [
+  { level: 1 as const, label: 'Direction' },
+  { level: 2 as const, label: 'Key idea' },
+  { level: 3 as const, label: 'Invariant' },
+]
 
 type TextSizeScope = 'overall' | 'tutor' | 'other'
 type TextScaleVariables = CSSProperties & {
@@ -74,6 +90,18 @@ function statusBadgeLabel(status: string) {
 function App() {
   const tutorPanel = useFloatingPanel({ minWidth: 320, minHeight: 380 })
   const codePanel = useFloatingPanel({ minWidth: 380, minHeight: 300 })
+  const interviewTimer = useInterviewTimer(30)
+
+  const [theme, setTheme] = useState<ThemeMode>(() => {
+    try {
+      return window.localStorage.getItem('stepwise-theme') === 'dark' ? 'dark' : 'light'
+    } catch {
+      return 'light'
+    }
+  })
+  const [interviewModeOpen, setInterviewModeOpen] = useState(false)
+  const [scorecardOpen, setScorecardOpen] = useState(false)
+  const [scorecard, setScorecard] = useState<InterviewScorecard | null>(null)
 
   const [activeStage, setActiveStage] = useState<StageId>('rephrase')
   const [visitedStages, setVisitedStages] = useState<StageId[]>(['rephrase'])
@@ -88,6 +116,7 @@ function App() {
   const [revealedExpected, setRevealedExpected] = useState<boolean[]>([])
   const [selectedTraceCaseIndex, setSelectedTraceCaseIndex] = useState(0)
   const [handTrace, setHandTrace] = useState<HandTrace | null>(null)
+  const [traceViewMode, setTraceViewMode] = useState<TraceViewMode>('table')
   const [traceStep, setTraceStep] = useState(0)
   const [showAllTraceRows, setShowAllTraceRows] = useState(false)
   const [traceNotes, setTraceNotes] = useState('')
@@ -96,7 +125,7 @@ function App() {
   const [approach, setApproach] = useState('')
   const [bruteForceFeedback, setBruteForceFeedback] = useState<BruteForceFeedback | null>(null)
   const [optimization, setOptimization] = useState('')
-  const [optimizeNudge, setOptimizeNudge] = useState<OptimizeNudge | null>(null)
+  const [hints, setHints] = useState<OptimizeNudge[]>([])
   const [optimizeFeedback, setOptimizeFeedback] = useState<OptimizeFeedback | null>(null)
   const [plan, setPlan] = useState('')
   const [planFeedback, setPlanFeedback] = useState<PlanFeedback | null>(null)
@@ -159,6 +188,15 @@ function App() {
     reveal: revealed,
   }
 
+  useEffect(() => {
+    try {
+      window.localStorage.setItem('stepwise-theme', theme)
+    } catch {
+      // Ignore storage errors in restricted browsing contexts.
+    }
+    document.documentElement.dataset.theme = theme
+  }, [theme])
+
   function updateProblem(nextProblem: string) {
     setProblem(nextProblem)
     setSummary(null)
@@ -171,10 +209,11 @@ function App() {
     setTraceStep(0)
     setShowAllTraceRows(false)
     setBruteForceFeedback(null)
-    setOptimizeNudge(null)
+    setHints([])
     setOptimizeFeedback(null)
     setPlanFeedback(null)
     setPlanReady(false)
+    setScorecard(null)
     setStepErrors({})
   }
 
@@ -304,11 +343,35 @@ function App() {
     if (result) setBruteForceFeedback(result)
   }
 
-  async function fetchOptimizeNudge() {
+  async function fetchNextHint() {
+    const nextLevel = hints.length + 1
+    if (nextLevel > 3) return
     const result = await callStep<OptimizeNudge>('nudge-optimize', {
       bruteForce: approach.trim(),
+      hintLevel: nextLevel,
+      previousHints: hints.map((item) => `Level ${item.level} (${item.label}): ${item.hint}`),
     })
-    if (result) setOptimizeNudge(result)
+    if (result) {
+      setHints((current) => [...current, result])
+    }
+  }
+
+  async function generateScorecard() {
+    interviewTimer.pause()
+    setScorecardOpen(true)
+    const result = await callStep<InterviewScorecard>('interview-scorecard', {
+      summary: summary?.summary ?? '',
+      bruteForce: approach.trim(),
+      optimization: optimization.trim(),
+      plan: plan.trim(),
+      code: code.trim(),
+      language,
+      hintsUsed: hints.length,
+      elapsedSeconds: interviewTimer.elapsedSeconds,
+    })
+    if (result) {
+      setScorecard(result)
+    }
   }
 
   async function validateOptimization() {
@@ -478,6 +541,37 @@ function App() {
             Retry
           </button>
         )}
+      </div>
+    )
+  }
+
+  function renderComplexityComparison() {
+    if (!bruteForceFeedback && !optimizeFeedback) return null
+    return (
+      <div className="complexity-compare" aria-label="Complexity comparison">
+        <div className="complexity-box">
+          <span className="eyebrow">FIRST APPROACH (STEP 04)</span>
+          <div className="complexity-metrics">
+            <span className="complexity-badge">
+              Time: <strong>{bruteForceFeedback?.timeComplexity ?? '—'}</strong>
+            </span>
+            <span className="complexity-badge">
+              Space: <strong>{bruteForceFeedback?.spaceComplexity ?? '—'}</strong>
+            </span>
+          </div>
+        </div>
+        <span className="complexity-arrow" aria-hidden="true">→</span>
+        <div className={`complexity-box${optimizeFeedback?.status === 'improved' ? ' complexity-improved' : ''}`}>
+          <span className="eyebrow">OPTIMIZED (STEP 05)</span>
+          <div className="complexity-metrics">
+            <span className="complexity-badge">
+              Time: <strong>{optimizeFeedback?.timeComplexity ?? '—'}</strong>
+            </span>
+            <span className="complexity-badge">
+              Space: <strong>{optimizeFeedback?.spaceComplexity ?? '—'}</strong>
+            </span>
+          </div>
+        </div>
       </div>
     )
   }
@@ -772,12 +866,30 @@ function App() {
                     <strong>{handTrace.title}</strong>
                   </div>
                   <div className="trace-topline-actions">
+                    <div className="trace-view-toggle" role="group" aria-label="Trace view mode">
+                      <button
+                        className={`view-toggle-btn${traceViewMode === 'table' ? ' active' : ''}`}
+                        type="button"
+                        aria-pressed={traceViewMode === 'table'}
+                        onClick={() => setTraceViewMode('table')}
+                      >
+                        Table
+                      </button>
+                      <button
+                        className={`view-toggle-btn${traceViewMode === 'flow' ? ' active' : ''}`}
+                        type="button"
+                        aria-pressed={traceViewMode === 'flow'}
+                        onClick={() => setTraceViewMode('flow')}
+                      >
+                        Flow cards
+                      </button>
+                    </div>
                     <button
                       className="text-button"
                       type="button"
                       onClick={() => setShowAllTraceRows((current) => !current)}
                     >
-                      {showAllTraceRows ? 'Step mode' : 'Show all steps'}
+                      {showAllTraceRows ? 'Step mode' : 'Show all'}
                     </button>
                     <button
                       className="text-button"
@@ -792,44 +904,81 @@ function App() {
                   </div>
                 </div>
                 {handTrace.summary && <p className="trace-summary">{handTrace.summary}</p>}
-                <div className="trace-table-wrap">
-                  <table className="trace-table">
-                    <thead>
-                      <tr>
-                        <th>#</th>
-                        <th>Action</th>
-                        {handTrace.columns.map((column) => (
-                          <th key={column}>{column}</th>
-                        ))}
-                        <th>Why</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {visibleRows.map((row, index) => {
-                        const isCurrent = !showAllTraceRows && index === traceStep
-                        return (
-                          <tr
-                            key={`${index}-${row.action}`}
-                            className={isCurrent ? 'trace-row-active' : undefined}
+                {traceViewMode === 'table' ? (
+                  <div className="trace-table-wrap">
+                    <table className="trace-table">
+                      <thead>
+                        <tr>
+                          <th>#</th>
+                          <th>Action</th>
+                          {handTrace.columns.map((column) => (
+                            <th key={column}>{column}</th>
+                          ))}
+                          <th>Why</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {visibleRows.map((row, index) => {
+                          const isCurrent = !showAllTraceRows && index === traceStep
+                          return (
+                            <tr
+                              key={`${index}-${row.action}`}
+                              className={isCurrent ? 'trace-row-active' : undefined}
+                              onClick={() => {
+                                setShowAllTraceRows(false)
+                                setTraceStep(index)
+                              }}
+                            >
+                              <td className="trace-step-num">{index + 1}</td>
+                              <td className="trace-action-cell">{row.action}</td>
+                              {handTrace.columns.map((_, colIndex) => (
+                                <td key={colIndex} className="trace-state-cell">
+                                  {row.cells[colIndex] ?? '—'}
+                                </td>
+                              ))}
+                              <td className="trace-note-cell">{row.note}</td>
+                            </tr>
+                          )
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                ) : (
+                  <div className="trace-flow-list">
+                    {visibleRows.map((row, index) => {
+                      const isCurrent = !showAllTraceRows && index === traceStep
+                      return (
+                        <div className="trace-flow-item" key={`${index}-${row.action}`}>
+                          <button
+                            type="button"
+                            className={`trace-flow-card${isCurrent ? ' active' : ''}`}
                             onClick={() => {
                               setShowAllTraceRows(false)
                               setTraceStep(index)
                             }}
                           >
-                            <td className="trace-step-num">{index + 1}</td>
-                            <td className="trace-action-cell">{row.action}</td>
-                            {handTrace.columns.map((_, colIndex) => (
-                              <td key={colIndex} className="trace-state-cell">
-                                {row.cells[colIndex] ?? '—'}
-                              </td>
-                            ))}
-                            <td className="trace-note-cell">{row.note}</td>
-                          </tr>
-                        )
-                      })}
-                    </tbody>
-                  </table>
-                </div>
+                            <div className="trace-flow-head">
+                              <span className="case-number">{String(index + 1).padStart(2, '0')}</span>
+                              <strong>{row.action}</strong>
+                            </div>
+                            <div className="trace-flow-states">
+                              {handTrace.columns.map((column, colIndex) => (
+                                <div className="trace-flow-state" key={column}>
+                                  <span>{column}</span>
+                                  <code>{row.cells[colIndex] ?? '—'}</code>
+                                </div>
+                              ))}
+                            </div>
+                            {row.note && <p className="trace-flow-note">{row.note}</p>}
+                          </button>
+                          {index < visibleRows.length - 1 && (
+                            <span className="trace-flow-arrow" aria-hidden="true">↓</span>
+                          )}
+                        </div>
+                      )
+                    })}
+                  </div>
+                )}
                 <div className="trace-action">
                   <div className="trace-step-controls">
                     <button
@@ -930,6 +1079,14 @@ function App() {
                 <span className="feedback-label">
                   {statusBadgeLabel(bruteForceFeedback.status)}
                 </span>
+                <div className="complexity-metrics inline-complexity">
+                  <span className="complexity-badge">
+                    Time: <strong>{bruteForceFeedback.timeComplexity}</strong>
+                  </span>
+                  <span className="complexity-badge">
+                    Space: <strong>{bruteForceFeedback.spaceComplexity}</strong>
+                  </span>
+                </div>
                 <p>{bruteForceFeedback.feedback}</p>
                 {bruteForceFeedback.bottleneck && (
                   <p className="feedback-detail">
@@ -953,36 +1110,67 @@ function App() {
           </>
         )
 
-      case 'optimize':
+      case 'optimize': {
+        const nextHintMeta = hintLadderMeta[hints.length]
         return (
           <>
             <div className="section-heading">
               <span className="eyebrow">05 · OPTIMIZE &amp; VALIDATE</span>
               <h2>Can you reduce the repeated work?</h2>
-              <p>Propose a better approach and validate it, or ask for one small directional nudge first.</p>
+              <p>Compare complexity with your first approach, or unlock up to 3 progressive hints if stuck.</p>
             </div>
             {renderMissingProblemNotice()}
-            <div className="stage-actions section-actions-top">
-              <button
-                className="button button-small"
-                type="button"
-                disabled={!hasProblem || busyAction !== null}
-                onClick={fetchOptimizeNudge}
-              >
-                {busyAction === 'nudge-optimize' ? 'Thinking…' : 'Get a small nudge'}
-              </button>
-            </div>
-            {renderStepError('nudge-optimize', fetchOptimizeNudge)}
-            {optimizeNudge && (
-              <div className="hint-card">
-                <span className="hint-mark" aria-hidden="true">↗</span>
-                <div>
-                  <span className="feedback-label">Small nudge</span>
-                  <p>{optimizeNudge.hint}</p>
-                  {optimizeNudge.question && (
-                    <p className="feedback-question">{optimizeNudge.question}</p>
-                  )}
+            {renderComplexityComparison()}
+            <div className="hint-ladder">
+              <div className="hint-ladder-header">
+                <div className="hint-ladder-steps" role="list" aria-label="Progressive hint levels">
+                  {hintLadderMeta.map((step) => {
+                    const unlocked = hints.some((item) => item.level === step.level)
+                    return (
+                      <span
+                        role="listitem"
+                        key={step.level}
+                        className={`hint-rung${unlocked ? ' unlocked' : ''}`}
+                      >
+                        {unlocked ? '✓' : step.level} {step.label}
+                      </span>
+                    )
+                  })}
                 </div>
+                <span className="hint-count">{hints.length} / 3 used</span>
+              </div>
+              {nextHintMeta ? (
+                <button
+                  className="button button-small"
+                  type="button"
+                  disabled={!hasProblem || busyAction !== null}
+                  onClick={fetchNextHint}
+                >
+                  {busyAction === 'nudge-optimize'
+                    ? 'Unlocking hint…'
+                    : `Unlock hint ${nextHintMeta.level}: ${nextHintMeta.label}`}
+                </button>
+              ) : (
+                <span className="hint-max-note">All 3 hint levels unlocked.</span>
+              )}
+            </div>
+            {renderStepError('nudge-optimize', fetchNextHint)}
+            {hints.length > 0 && (
+              <div className="hint-stack">
+                {hints.map((item) => (
+                  <div className="hint-card" key={item.level}>
+                    <span className="hint-mark" aria-hidden="true">{item.level}</span>
+                    <div>
+                      <span className="feedback-label">
+                        Hint {item.level} · {item.label}
+                      </span>
+                      <p>{item.hint}</p>
+                      {item.question && (
+                        <p className="feedback-question">{item.question}</p>
+                      )}
+                    </div>
+                  </div>
+                ))}
               </div>
             )}
             <div className="writing-form optimize-form">
@@ -1017,6 +1205,14 @@ function App() {
                 <span className="feedback-label">
                   {statusBadgeLabel(optimizeFeedback.status)}
                 </span>
+                <div className="complexity-metrics inline-complexity">
+                  <span className="complexity-badge">
+                    Time: <strong>{optimizeFeedback.timeComplexity}</strong>
+                  </span>
+                  <span className="complexity-badge">
+                    Space: <strong>{optimizeFeedback.spaceComplexity}</strong>
+                  </span>
+                </div>
                 <p>{optimizeFeedback.feedback}</p>
                 {optimizeFeedback.remainingGap && (
                   <p className="feedback-detail">
@@ -1039,6 +1235,7 @@ function App() {
             )}
           </>
         )
+      }
 
       case 'pseudocode':
         return (
@@ -1234,7 +1431,7 @@ function App() {
 
   return (
     <>
-      <div className="app-shell" style={textScaleStyle} inert={keyDialogOpen}>
+      <div className="app-shell" data-theme={theme} style={textScaleStyle} inert={keyDialogOpen || scorecardOpen}>
         <aside id="learning-sidebar" className={`sidebar${isSidebarCollapsed ? ' collapsed' : ''}`}>
           <a className="brand" href="#" aria-label="Stepwise home">
             <span className="brand-mark" aria-hidden="true">s</span>
@@ -1333,6 +1530,26 @@ function App() {
                   title="Increase text size"
                 >+</button>
               </div>
+              <button
+                className={`interview-toggle-button${interviewModeOpen || interviewTimer.isRunning ? ' active' : ''}`}
+                type="button"
+                onClick={() => setInterviewModeOpen((current) => !current)}
+                aria-expanded={interviewModeOpen}
+              >
+                <span aria-hidden="true">◷</span>{' '}
+                {interviewTimer.isRunning
+                  ? formatTimer(interviewTimer.secondsLeft)
+                  : 'Interview'}
+              </button>
+              <button
+                className="theme-toggle-button"
+                type="button"
+                onClick={() => setTheme((current) => (current === 'dark' ? 'light' : 'dark'))}
+                aria-label={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
+                title={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
+              >
+                <span aria-hidden="true">{theme === 'dark' ? '☀' : '☾'}</span>
+              </button>
               <span className={`mode-pill${apiKey ? ' connected' : ' disconnected'}`}>
                 <span /> {apiKey ? 'Gemini connected' : 'Gemini not connected'}
               </span>
@@ -1359,6 +1576,64 @@ function App() {
                 <span>{revealed ? 'REVEAL ON' : 'HINTS ONLY'}</span>
               </div>
             </div>
+
+            {interviewModeOpen && (
+              <div className="interview-bar" role="region" aria-label="Mock interview timer">
+                <div className="interview-bar-left">
+                  <span className="eyebrow">MOCK INTERVIEW</span>
+                  <div className="interview-presets" role="group" aria-label="Timer duration">
+                    {interviewPresets.map((minutes) => (
+                      <button
+                        key={minutes}
+                        type="button"
+                        className={`picker-chip${interviewTimer.durationMinutes === minutes ? ' active' : ''}`}
+                        onClick={() => interviewTimer.selectDuration(minutes)}
+                      >
+                        {minutes}m
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div className="interview-timer-readout">
+                  <strong
+                    className={
+                      interviewTimer.isDone
+                        ? 'timer-done'
+                        : interviewTimer.isLow
+                          ? 'timer-low'
+                          : undefined
+                    }
+                  >
+                    {formatTimer(interviewTimer.secondsLeft)}
+                  </strong>
+                  <span className="interview-hint-stat">Hints: {hints.length}/3</span>
+                </div>
+                <div className="interview-bar-actions">
+                  <button
+                    className="button button-small"
+                    type="button"
+                    onClick={interviewTimer.toggle}
+                  >
+                    {interviewTimer.isRunning ? 'Pause' : interviewTimer.isDone ? 'Restart' : 'Start'}
+                  </button>
+                  <button
+                    className="button button-small"
+                    type="button"
+                    onClick={interviewTimer.reset}
+                  >
+                    Reset
+                  </button>
+                  <button
+                    className="button button-primary"
+                    type="button"
+                    disabled={!hasProblem || busyAction === 'interview-scorecard'}
+                    onClick={generateScorecard}
+                  >
+                    {busyAction === 'interview-scorecard' ? 'Scoring…' : 'End & scorecard'}
+                  </button>
+                </div>
+              </div>
+            )}
 
             <div className="workspace">
               <section className="learning-panel" aria-label="Learning activity">
@@ -1517,8 +1792,19 @@ function App() {
         </div>
       </div>
 
+      <InterviewScorecardModal
+        open={scorecardOpen}
+        loading={busyAction === 'interview-scorecard'}
+        error={stepErrors['interview-scorecard']}
+        scorecard={scorecard}
+        elapsedSeconds={interviewTimer.elapsedSeconds}
+        hintsUsed={hints.length}
+        onClose={() => setScorecardOpen(false)}
+        onRetry={generateScorecard}
+      />
+
       {keyDialogOpen && (
-        <div className="key-dialog-backdrop" style={textScaleStyle}>
+        <div className="key-dialog-backdrop" data-theme={theme} style={textScaleStyle}>
           <section className="key-dialog" role="dialog" aria-modal="true" aria-labelledby="key-dialog-title">
             <div className="key-dialog-mark" aria-hidden="true">✳</div>
             <span className="eyebrow">CONNECT YOUR TUTOR</span>

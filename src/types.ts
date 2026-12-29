@@ -13,6 +13,8 @@ export const languages = ['Python', 'Java', 'Go', 'JavaScript', 'TypeScript', 'C
 
 export type StageId = (typeof stages)[number]['id']
 export type Language = (typeof languages)[number]
+export type ThemeMode = 'light' | 'dark'
+export type TraceViewMode = 'table' | 'flow'
 export type Message = { role: 'tutor' | 'you'; text: string }
 
 export type ProblemSummary = {
@@ -45,10 +47,14 @@ export type BruteForceFeedback = {
   status: 'solid' | 'needs-work' | 'off-track'
   feedback: string
   bottleneck: string
+  timeComplexity: string
+  spaceComplexity: string
   guidingQuestion: string
 }
 
 export type OptimizeNudge = {
+  level: 1 | 2 | 3
+  label: string
   hint: string
   question: string
 }
@@ -57,6 +63,8 @@ export type OptimizeFeedback = {
   status: 'improved' | 'needs-work' | 'off-track'
   feedback: string
   remainingGap: string
+  timeComplexity: string
+  spaceComplexity: string
   guidingQuestion: string
 }
 
@@ -67,6 +75,18 @@ export type PlanFeedback = {
   guidingQuestion: string
 }
 
+export type InterviewScorecard = {
+  overallScore: number
+  summary: string
+  categories: {
+    name: string
+    score: number
+    note: string
+  }[]
+  strengths: string[]
+  nextSteps: string[]
+}
+
 export type StepAction =
   | 'summarize'
   | 'test-cases'
@@ -75,3 +95,4 @@ export type StepAction =
   | 'nudge-optimize'
   | 'validate-optimize'
   | 'validate-plan'
+  | 'interview-scorecard'
