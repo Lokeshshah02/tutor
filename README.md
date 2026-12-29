@@ -5,6 +5,10 @@ Express server. The tutor uses Gemini's Interactions API with
 `gemini-3.5-flash-lite` for contextual replies while the app tracks the
 learner's current stage and session progress.
 
+The top-bar text-size controls adjust the whole app, the tutor, or the
+sidebar and learning content independently. The learning sidebar can also be
+collapsed and expanded.
+
 ## Run locally
 
 ```sh

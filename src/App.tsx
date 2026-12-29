@@ -1,4 +1,12 @@
-import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent, type PointerEvent } from 'react'
+import {
+  useEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+  type FormEvent,
+  type KeyboardEvent,
+  type PointerEvent,
+} from 'react'
 import './App.css'
 
 const stages = [
@@ -16,6 +24,12 @@ type StageId = (typeof stages)[number]['id']
 type Language = 'Python' | 'Java' | 'Go'
 type TutorDrag = { pointerId: number; startX: number; startY: number; left: number; top: number }
 type ResizeEdge = 'n' | 'e' | 's' | 'w' | 'ne' | 'se' | 'sw' | 'nw'
+type TextSizeScope = 'overall' | 'tutor' | 'other'
+type TextScaleVariables = CSSProperties & {
+  '--overall-text-scale': number
+  '--tutor-text-scale': number
+  '--other-text-scale': number
+}
 type TutorResize = {
   pointerId: number
   edge: ResizeEdge
@@ -231,9 +245,24 @@ function App() {
   const [isTutorMinimized, setIsTutorMinimized] = useState(false)
   const [isTutorExpanded, setIsTutorExpanded] = useState(false)
   const [panelResetKey, setPanelResetKey] = useState(0)
+  const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(() =>
+    window.matchMedia('(max-width: 900px)').matches,
+  )
+  const [textSizeScope, setTextSizeScope] = useState<TextSizeScope>('overall')
+  const [textScales, setTextScales] = useState<Record<TextSizeScope, number>>({
+    overall: 1,
+    tutor: 1.2,
+    other: 1,
+  })
 
   const allCasesCorrect =
     testCases.every((_, index) => checkedCases[index] === true)
+  const currentTextScale = textScales[textSizeScope]
+  const textScaleStyle: TextScaleVariables = {
+    '--overall-text-scale': textScales.overall,
+    '--tutor-text-scale': textScales.tutor,
+    '--other-text-scale': textScales.other,
+  }
   const activeStageLabel =
     stages.find((stage) => stage.id === activeStage)?.label ?? 'Learning session'
   const panelPositionStyle =
@@ -268,6 +297,26 @@ function App() {
     window.addEventListener('resize', keepPanelInViewport)
     return () => window.removeEventListener('resize', keepPanelInViewport)
   }, [])
+
+  useEffect(() => {
+    const compactSidebar = window.matchMedia('(max-width: 900px)')
+    function updateSidebar(event: MediaQueryListEvent) {
+      setIsSidebarCollapsed(event.matches)
+    }
+
+    compactSidebar.addEventListener('change', updateSidebar)
+    return () => compactSidebar.removeEventListener('change', updateSidebar)
+  }, [])
+
+  function adjustTextSize(amount: number) {
+    setTextScales((current) => ({
+      ...current,
+      [textSizeScope]: Math.max(
+        0.8,
+        Math.min(1.6, Math.round((current[textSizeScope] + amount) * 10) / 10),
+      ),
+    }))
+  }
 
   function goToStage(stage: StageId) {
     const nextIndex = stages.findIndex((item) => item.id === stage)
@@ -947,8 +996,8 @@ function App() {
 
   return (
     <>
-    <div className="app-shell" inert={keyDialogOpen}>
-      <aside className="sidebar">
+    <div className="app-shell" style={textScaleStyle} inert={keyDialogOpen}>
+      <aside id="learning-sidebar" className={`sidebar${isSidebarCollapsed ? ' collapsed' : ''}`}>
         <a className="brand" href="#" aria-label="Stepwise home">
           <span className="brand-mark" aria-hidden="true">s</span>
           <span>stepwise<span className="brand-dot">.</span></span>
@@ -986,10 +1035,54 @@ function App() {
         </div>
       </aside>
 
-      <div className="main-area">
+      <div className={`main-area${isSidebarCollapsed ? ' sidebar-collapsed' : ''}`}>
         <header className="topbar">
           <div className="breadcrumb"><span>Practice</span><span aria-hidden="true">/</span><strong>Recipe dependencies</strong></div>
           <div className="topbar-actions">
+            <button
+              className="sidebar-toggle"
+              type="button"
+              onClick={() => setIsSidebarCollapsed((current) => !current)}
+              aria-label={isSidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+              aria-expanded={!isSidebarCollapsed}
+              aria-controls="learning-sidebar"
+              title={isSidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+            >
+              <span aria-hidden="true">{isSidebarCollapsed ? '☰' : '⇤'}</span>
+            </button>
+            <div className="text-size-controls">
+              <label htmlFor="text-size-scope">Text size</label>
+              <select
+                id="text-size-scope"
+                value={textSizeScope}
+                onChange={(event) => {
+                  const scope = event.target.value
+                  if (scope === 'overall' || scope === 'tutor' || scope === 'other') {
+                    setTextSizeScope(scope)
+                  }
+                }}
+                aria-label="Select which text to resize"
+              >
+                <option value="overall">Overall app</option>
+                <option value="tutor">Tutor panel</option>
+                <option value="other">Sidebar &amp; learning content</option>
+              </select>
+              <button
+                type="button"
+                onClick={() => adjustTextSize(-0.1)}
+                disabled={currentTextScale <= 0.8}
+                aria-label="Decrease text size"
+                title="Decrease text size"
+              >−</button>
+              <output aria-live="polite">{Math.round(currentTextScale * 100)}%</output>
+              <button
+                type="button"
+                onClick={() => adjustTextSize(0.1)}
+                disabled={currentTextScale >= 1.6}
+                aria-label="Increase text size"
+                title="Increase text size"
+              >+</button>
+            </div>
             <span className={`mode-pill${apiKey ? ' connected' : ' disconnected'}`}>
               <span /> {apiKey ? 'Gemini connected' : 'Gemini not connected'}
             </span>
@@ -1164,7 +1257,7 @@ function App() {
       </div>
     </div>
     {keyDialogOpen && (
-      <div className="key-dialog-backdrop">
+      <div className="key-dialog-backdrop" style={textScaleStyle}>
         <section className="key-dialog" role="dialog" aria-modal="true" aria-labelledby="key-dialog-title">
           <div className="key-dialog-mark" aria-hidden="true">✳</div>
           <span className="eyebrow">CONNECT YOUR TUTOR</span>
