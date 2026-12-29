@@ -1,0 +1,77 @@
+export const stages = [
+  { id: 'rephrase', label: 'Understand the problem', number: '01' },
+  { id: 'test-cases', label: 'Explore test cases', number: '02' },
+  { id: 'hand-trace', label: 'Trace it by hand', number: '03' },
+  { id: 'brute-force', label: 'Try a first approach', number: '04' },
+  { id: 'optimize', label: 'Find a better way', number: '05' },
+  { id: 'pseudocode', label: 'Write your plan', number: '06' },
+  { id: 'code', label: 'Write the code', number: '07' },
+  { id: 'reveal', label: 'Reveal the pattern', number: '08' },
+] as const
+
+export const languages = ['Python', 'Java', 'Go', 'JavaScript', 'TypeScript', 'C++'] as const
+
+export type StageId = (typeof stages)[number]['id']
+export type Language = (typeof languages)[number]
+export type Message = { role: 'tutor' | 'you'; text: string }
+
+export type ProblemSummary = {
+  summary: string
+  inputs: string
+  goal: string
+  keyRules: string[]
+}
+
+export type GeneratedTestCase = {
+  title: string
+  kind: string
+  input: string
+  expected: string
+  hint: string
+}
+
+export type HandTrace = {
+  title: string
+  summary: string
+  columns: string[]
+  rows: {
+    action: string
+    cells: string[]
+    note: string
+  }[]
+}
+
+export type BruteForceFeedback = {
+  status: 'solid' | 'needs-work' | 'off-track'
+  feedback: string
+  bottleneck: string
+  guidingQuestion: string
+}
+
+export type OptimizeNudge = {
+  hint: string
+  question: string
+}
+
+export type OptimizeFeedback = {
+  status: 'improved' | 'needs-work' | 'off-track'
+  feedback: string
+  remainingGap: string
+  guidingQuestion: string
+}
+
+export type PlanFeedback = {
+  status: 'ready' | 'needs-work'
+  feedback: string
+  edgeCases: string[]
+  guidingQuestion: string
+}
+
+export type StepAction =
+  | 'summarize'
+  | 'test-cases'
+  | 'hand-trace'
+  | 'validate-brute-force'
+  | 'nudge-optimize'
+  | 'validate-optimize'
+  | 'validate-plan'

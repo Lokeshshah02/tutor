@@ -5,10 +5,12 @@ import {
   MAX_BODY_BYTES,
   createNetlifyHandler,
   handleChat,
+  handleStep,
   handleValidateKey,
 } from './lib/tutor-api.mjs'
 import { config as validateKeyConfig } from './netlify/functions/validate-key.mjs'
 import { config as chatConfig } from './netlify/functions/chat.mjs'
+import { config as stepConfig } from './netlify/functions/step.mjs'
 
 let generatedText = 'What input changes first as you trace an example?'
 let geminiCalls = 0
@@ -172,6 +174,146 @@ test('omits problem context and instructs direct answers when no problem is ente
 test('Netlify functions export the expected /api routes', () => {
   assert.equal(validateKeyConfig.path, '/api/validate-key')
   assert.equal(chatConfig.path, '/api/chat')
+  assert.equal(stepConfig.path, '/api/step')
+})
+
+test('handles /api/step summarize and strips markdown JSON fences', async () => {
+  generatedText = '```json\n{"summary":"Given numbers and a target, find two indices whose values sum to target.","inputs":"Array of numbers and a target","goal":"Return the matching indices","keyRules":["Do not use the same element twice"]}\n```'
+  const response = await fetch(`${baseUrl}/api/step`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      apiKey: 'test-secret-key',
+      action: 'summarize',
+      problem: 'Given nums and target, return indices that add up to target.',
+    }),
+  })
+  const data = await response.json()
+
+  assert.equal(response.status, 200)
+  assert.equal(data.action, 'summarize')
+  assert.equal(data.result.inputs, 'Array of numbers and a target')
+  assert.deepEqual(data.result.keyRules, ['Do not use the same element twice'])
+})
+
+test('handles /api/step test-cases and hand-trace normalization', async () => {
+  generatedText = JSON.stringify({
+    cases: [
+      {
+        title: 'Simple pair',
+        kind: 'Happy path',
+        input: 'nums=[2,7,11], target=9',
+        expected: '[0, 1]',
+        hint: 'Check the first two numbers.',
+      },
+    ],
+  })
+  const casesResponse = await fetch(`${baseUrl}/api/step`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      apiKey: 'test-secret-key',
+      action: 'test-cases',
+      problem: 'Find two numbers that sum to target.',
+    }),
+  })
+  const casesData = await casesResponse.json()
+  assert.equal(casesResponse.status, 200)
+  assert.equal(casesData.result.cases.length, 1)
+
+  generatedText = JSON.stringify({
+    title: 'Trace pair search',
+    summary: 'Track each number visited.',
+    columns: ['Current', 'Needed', 'Seen'],
+    rows: [
+      { action: 'Visit index 0 (2)', cells: ['2', '7', '{}'], note: 'Not seen yet, record 2.' },
+      { action: 'Visit index 1 (7)', cells: ['7', '2', '{2: 0}'], note: '2 is already seen.' },
+    ],
+  })
+  const traceResponse = await fetch(`${baseUrl}/api/step`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      apiKey: 'test-secret-key',
+      action: 'hand-trace',
+      problem: 'Find two numbers that sum to target.',
+      testCase: casesData.result.cases[0],
+    }),
+  })
+  const traceData = await traceResponse.json()
+  assert.equal(traceResponse.status, 200)
+  assert.deepEqual(traceData.result.columns, ['Current', 'Needed', 'Seen'])
+  assert.equal(traceData.result.rows.length, 2)
+})
+
+test('rejects invalid /api/step requests and malformed model JSON', async () => {
+  const missingProblem = await fetch(`${baseUrl}/api/step`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ apiKey: 'test-secret-key', action: 'summarize', problem: '   ' }),
+  })
+  assert.equal(missingProblem.status, 400)
+
+  const missingApproach = await fetch(`${baseUrl}/api/step`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      apiKey: 'test-secret-key',
+      action: 'validate-brute-force',
+      problem: 'Some problem',
+      approach: '',
+    }),
+  })
+  assert.equal(missingApproach.status, 400)
+
+  generatedText = 'Sorry, I did not return JSON.'
+  const badOutput = await fetch(`${baseUrl}/api/step`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      apiKey: 'test-secret-key',
+      action: 'summarize',
+      problem: 'Some problem',
+    }),
+  })
+  assert.equal(badOutput.status, 502)
+})
+
+test('Netlify step handler returns structured validation feedback', async () => {
+  const fetchImpl = async () => new Response(
+    JSON.stringify({
+      id: 'interaction-step-id',
+      status: 'completed',
+      steps: [{
+        type: 'model_output',
+        content: [{
+          type: 'text',
+          text: JSON.stringify({
+            status: 'solid',
+            feedback: 'Nested loops find the right pair.',
+            bottleneck: 'Checks every pair repeatedly.',
+            guidingQuestion: 'What lookup are you repeating?',
+          }),
+        }],
+      }],
+    }),
+    { status: 200, headers: { 'content-type': 'application/json' } },
+  )
+  const handler = createNetlifyHandler(handleStep, { fetchImpl })
+  const response = await handler(new Request('https://example.netlify.app/api/step', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      apiKey: 'test-secret-key',
+      action: 'validate-brute-force',
+      problem: 'Two sum',
+      approach: 'Try every pair with two loops.',
+    }),
+  }))
+
+  assert.equal(response.status, 200)
+  const data = await response.json()
+  assert.equal(data.result.status, 'solid')
 })
 
 test('Netlify validate-key handler validates method, JSON, size, and forwards valid requests', async () => {

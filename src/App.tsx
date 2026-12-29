@@ -1,60 +1,34 @@
 import {
-  useEffect,
-  useRef,
   useState,
   type CSSProperties,
   type FormEvent,
   type KeyboardEvent,
-  type PointerEvent,
 } from 'react'
+import { CodeEditor } from './components/CodeEditor'
+import { FloatingPanel } from './components/FloatingPanel'
+import { useFloatingPanel } from './hooks/useFloatingPanel'
+import {
+  stages,
+  type BruteForceFeedback,
+  type GeneratedTestCase,
+  type HandTrace,
+  type Language,
+  type Message,
+  type OptimizeFeedback,
+  type OptimizeNudge,
+  type PlanFeedback,
+  type ProblemSummary,
+  type StageId,
+  type StepAction,
+} from './types'
 import './App.css'
 
-const stages = [
-  { id: 'rephrase', label: 'Understand the problem', number: '01' },
-  { id: 'test-cases', label: 'Explore test cases', number: '02' },
-  { id: 'hand-trace', label: 'Trace it by hand', number: '03' },
-  { id: 'brute-force', label: 'Try a first approach', number: '04' },
-  { id: 'optimize', label: 'Find a better way', number: '05' },
-  { id: 'pseudocode', label: 'Write your plan', number: '06' },
-  { id: 'code', label: 'Write the code', number: '07' },
-  { id: 'reveal', label: 'Reveal the pattern', number: '08' },
-] as const
-
-const languages = ['Python', 'Java', 'Go', 'JavaScript', 'TypeScript', 'C++'] as const
-
-type StageId = (typeof stages)[number]['id']
-type Language = (typeof languages)[number]
-type TutorDrag = { pointerId: number; startX: number; startY: number; left: number; top: number }
-type ResizeEdge = 'n' | 'e' | 's' | 'w' | 'ne' | 'se' | 'sw' | 'nw'
 type TextSizeScope = 'overall' | 'tutor' | 'other'
 type TextScaleVariables = CSSProperties & {
   '--overall-text-scale': number
   '--tutor-text-scale': number
   '--other-text-scale': number
 }
-type TutorResize = {
-  pointerId: number
-  edge: ResizeEdge
-  startX: number
-  startY: number
-  left: number
-  top: number
-  width: number
-  height: number
-}
-
-const resizeHandles: { edge: ResizeEdge; label: string }[] = [
-  { edge: 'n', label: 'top' },
-  { edge: 'e', label: 'right' },
-  { edge: 's', label: 'bottom' },
-  { edge: 'w', label: 'left' },
-  { edge: 'ne', label: 'top-right corner' },
-  { edge: 'se', label: 'bottom-right corner' },
-  { edge: 'sw', label: 'bottom-left corner' },
-  { edge: 'nw', label: 'top-left corner' },
-]
-
-type Message = { role: 'tutor' | 'you'; text: string }
 
 function apiErrorMessage(payload: unknown, fallback: string) {
   if (
@@ -78,27 +52,69 @@ async function readApiPayload(response: Response): Promise<unknown> {
   return response.json()
 }
 
+function normalizeAnswer(value: string) {
+  return value.trim().toLowerCase().replace(/\s+/g, '')
+}
+
+function statusBadgeLabel(status: string) {
+  switch (status) {
+    case 'solid':
+      return 'Solid first approach'
+    case 'improved':
+      return 'Clear improvement'
+    case 'ready':
+      return 'Ready for code'
+    case 'off-track':
+      return 'Needs a rethink'
+    default:
+      return 'Needs refinement'
+  }
+}
+
 function App() {
-  const tutorPanelRef = useRef<HTMLElement | null>(null)
-  const tutorDragRef = useRef<TutorDrag | null>(null)
-  const tutorResizeRef = useRef<TutorResize | null>(null)
+  const tutorPanel = useFloatingPanel({ minWidth: 320, minHeight: 380 })
+  const codePanel = useFloatingPanel({ minWidth: 380, minHeight: 300 })
+
   const [activeStage, setActiveStage] = useState<StageId>('rephrase')
   const [visitedStages, setVisitedStages] = useState<StageId[]>(['rephrase'])
+
+  // Active problem + generated learning artifacts
   const [problem, setProblem] = useState('')
-  const [rephraseNotes, setRephraseNotes] = useState('')
-  const [caseNotes, setCaseNotes] = useState('')
+  const [problemBarOpen, setProblemBarOpen] = useState(false)
+  const [summary, setSummary] = useState<ProblemSummary | null>(null)
+  const [generatedCases, setGeneratedCases] = useState<GeneratedTestCase[]>([])
+  const [caseAnswers, setCaseAnswers] = useState<string[]>([])
+  const [caseResults, setCaseResults] = useState<(boolean | null)[]>([])
+  const [revealedExpected, setRevealedExpected] = useState<boolean[]>([])
+  const [selectedTraceCaseIndex, setSelectedTraceCaseIndex] = useState(0)
+  const [handTrace, setHandTrace] = useState<HandTrace | null>(null)
+  const [traceStep, setTraceStep] = useState(0)
+  const [showAllTraceRows, setShowAllTraceRows] = useState(false)
   const [traceNotes, setTraceNotes] = useState('')
+
+  // Learner work & LLM validations
   const [approach, setApproach] = useState('')
-  const [optimizeNotes, setOptimizeNotes] = useState('')
+  const [bruteForceFeedback, setBruteForceFeedback] = useState<BruteForceFeedback | null>(null)
+  const [optimization, setOptimization] = useState('')
+  const [optimizeNudge, setOptimizeNudge] = useState<OptimizeNudge | null>(null)
+  const [optimizeFeedback, setOptimizeFeedback] = useState<OptimizeFeedback | null>(null)
   const [plan, setPlan] = useState('')
+  const [planFeedback, setPlanFeedback] = useState<PlanFeedback | null>(null)
   const [planReady, setPlanReady] = useState(false)
-  const [codeNotes, setCodeNotes] = useState('')
+  const [code, setCode] = useState('')
   const [language, setLanguage] = useState<Language>('Python')
+  const [isCodeFloating, setIsCodeFloating] = useState(false)
   const [revealed, setRevealed] = useState(false)
+
+  // Step API loading/errors
+  const [busyAction, setBusyAction] = useState<StepAction | null>(null)
+  const [stepErrors, setStepErrors] = useState<Partial<Record<StepAction, string>>>({})
+
+  // Tutor chat & API key
   const [messages, setMessages] = useState<Message[]>([
     {
       role: 'tutor',
-      text: 'Paste any problem to work through it step by step, or ask a general question. When a problem is loaded, pattern names and full solution code stay withheld until you unlock reveal.',
+      text: 'Paste any problem statement in Step 1 to generate a plain-language summary, tailored test cases, and a visual hand trace—or ask any general question here.',
     },
   ])
   const [draft, setDraft] = useState('')
@@ -110,11 +126,8 @@ function App() {
   const [isConnecting, setIsConnecting] = useState(false)
   const [isSending, setIsSending] = useState(false)
   const [chatError, setChatError] = useState('')
-  const [panelPosition, setPanelPosition] = useState<{ left: number; top: number } | null>(null)
-  const [panelSize, setPanelSize] = useState<{ width: number; height: number } | null>(null)
-  const [isTutorMinimized, setIsTutorMinimized] = useState(false)
-  const [isTutorExpanded, setIsTutorExpanded] = useState(false)
-  const [panelResetKey, setPanelResetKey] = useState(0)
+
+  // Layout & accessibility
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(() =>
     window.matchMedia('(max-width: 900px)').matches,
   )
@@ -133,48 +146,37 @@ function App() {
   }
   const activeStageLabel =
     stages.find((stage) => stage.id === activeStage)?.label ?? 'Learning session'
-  const panelPositionStyle =
-    panelPosition && !isTutorExpanded
-      ? {
-          left: `${panelPosition.left}px`,
-          top: `${panelPosition.top}px`,
-          right: 'auto',
-          bottom: 'auto',
-        }
-      : undefined
-  const panelStyle = {
-    ...(panelPositionStyle ?? {}),
-    ...(panelSize && !isTutorExpanded
-      ? { width: `${panelSize.width}px`, height: `${panelSize.height}px` }
-      : {}),
+  const hasProblem = problem.trim().length > 0
+
+  const stageDoneMap: Record<StageId, boolean> = {
+    rephrase: summary !== null,
+    'test-cases': generatedCases.length > 0,
+    'hand-trace': handTrace !== null,
+    'brute-force': bruteForceFeedback !== null,
+    optimize: optimizeFeedback !== null,
+    pseudocode: planReady || planFeedback?.status === 'ready',
+    code: code.trim().length > 0,
+    reveal: revealed,
   }
 
-  useEffect(() => {
-    function keepPanelInViewport() {
-      setPanelPosition((current) => {
-        const bounds = tutorPanelRef.current?.getBoundingClientRect()
-        if (!current || !bounds) return current
-        const maxLeft = Math.max(16, window.innerWidth - bounds.width - 16)
-        const maxTop = Math.max(16, window.innerHeight - bounds.height - 16)
-        const left = Math.max(16, Math.min(bounds.left, maxLeft))
-        const top = Math.max(16, Math.min(bounds.top, maxTop))
-        return left === current.left && top === current.top ? current : { left, top }
-      })
-    }
-
-    window.addEventListener('resize', keepPanelInViewport)
-    return () => window.removeEventListener('resize', keepPanelInViewport)
-  }, [])
-
-  useEffect(() => {
-    const compactSidebar = window.matchMedia('(max-width: 900px)')
-    function updateSidebar(event: MediaQueryListEvent) {
-      setIsSidebarCollapsed(event.matches)
-    }
-
-    compactSidebar.addEventListener('change', updateSidebar)
-    return () => compactSidebar.removeEventListener('change', updateSidebar)
-  }, [])
+  function updateProblem(nextProblem: string) {
+    setProblem(nextProblem)
+    setSummary(null)
+    setGeneratedCases([])
+    setCaseAnswers([])
+    setCaseResults([])
+    setRevealedExpected([])
+    setSelectedTraceCaseIndex(0)
+    setHandTrace(null)
+    setTraceStep(0)
+    setShowAllTraceRows(false)
+    setBruteForceFeedback(null)
+    setOptimizeNudge(null)
+    setOptimizeFeedback(null)
+    setPlanFeedback(null)
+    setPlanReady(false)
+    setStepErrors({})
+  }
 
   function adjustTextSize(amount: number) {
     setTextScales((current) => ({
@@ -196,177 +198,154 @@ function App() {
     goToStage('reveal')
   }
 
-  function activeStageNotes() {
-    switch (activeStage) {
-      case 'rephrase':
-        return rephraseNotes
-      case 'test-cases':
-        return caseNotes
-      case 'hand-trace':
-        return traceNotes
-      case 'optimize':
-        return optimizeNotes
-      case 'code':
-        return codeNotes
-      default:
-        return ''
+  async function callStep<T>(
+    action: StepAction,
+    extra: Record<string, unknown> = {},
+  ): Promise<T | null> {
+    if (!apiKey) {
+      openKeyDialog()
+      return null
+    }
+    if (!problem.trim()) {
+      setStepErrors((current) => ({
+        ...current,
+        [action]: 'Paste a problem statement in Step 1 first.',
+      }))
+      return null
+    }
+    if (busyAction) return null
+
+    setBusyAction(action)
+    setStepErrors((current) => ({ ...current, [action]: undefined }))
+    try {
+      const response = await fetch('/api/step', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          apiKey,
+          action,
+          problem: problem.trim(),
+          ...extra,
+        }),
+        signal: AbortSignal.timeout(45_000),
+      })
+      const payload = await readApiPayload(response)
+      if (!response.ok) {
+        throw new Error(apiErrorMessage(payload, 'Could not generate this step. Please try again.'))
+      }
+      if (
+        typeof payload !== 'object' ||
+        payload === null ||
+        !('result' in payload) ||
+        !payload.result
+      ) {
+        throw new Error('Gemini returned an invalid step response. Please try again.')
+      }
+      return payload.result as T
+    } catch (error) {
+      setStepErrors((current) => ({
+        ...current,
+        [action]:
+          error instanceof Error
+            ? error.message
+            : 'Could not reach Gemini. Please try again.',
+      }))
+      return null
+    } finally {
+      setBusyAction(null)
     }
   }
 
-  function startTutorDrag(event: PointerEvent<HTMLDivElement>) {
-    if (
-      isTutorExpanded ||
-      event.button !== 0 ||
-      (event.target instanceof HTMLElement && event.target.closest('button'))
-    ) {
-      return
+  async function generateSummary() {
+    const result = await callStep<ProblemSummary>('summarize')
+    if (result) {
+      setSummary(result)
     }
-    const bounds = tutorPanelRef.current?.getBoundingClientRect()
-    if (!bounds) return
-
-    tutorDragRef.current = {
-      pointerId: event.pointerId,
-      startX: event.clientX,
-      startY: event.clientY,
-      left: bounds.left,
-      top: bounds.top,
-    }
-    event.currentTarget.setPointerCapture(event.pointerId)
   }
 
-  function moveTutorPanel(event: PointerEvent<HTMLDivElement>) {
-    const drag = tutorDragRef.current
-    const panel = tutorPanelRef.current
-    if (!drag || drag.pointerId !== event.pointerId || !panel) return
-
-    const bounds = panel.getBoundingClientRect()
-    const minLeft = window.innerWidth <= 900 ? 62 : 16
-    const maxLeft = Math.max(minLeft, window.innerWidth - bounds.width - 16)
-    const maxTop = Math.max(16, window.innerHeight - bounds.height - 16)
-    setPanelPosition({
-      left: Math.max(minLeft, Math.min(drag.left + event.clientX - drag.startX, maxLeft)),
-      top: Math.max(16, Math.min(drag.top + event.clientY - drag.startY, maxTop)),
+  async function generateTestCases() {
+    const result = await callStep<{ cases: GeneratedTestCase[] }>('test-cases', {
+      summary: summary?.summary ?? '',
     })
-  }
-
-  function stopTutorDrag(event: PointerEvent<HTMLDivElement>) {
-    if (tutorDragRef.current?.pointerId !== event.pointerId) return
-    tutorDragRef.current = null
-    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
-      event.currentTarget.releasePointerCapture(event.pointerId)
+    if (result?.cases?.length) {
+      setGeneratedCases(result.cases)
+      setCaseAnswers(result.cases.map(() => ''))
+      setCaseResults(result.cases.map(() => null))
+      setRevealedExpected(result.cases.map(() => false))
+      setSelectedTraceCaseIndex(0)
+      setHandTrace(null)
+      setTraceStep(0)
+      setShowAllTraceRows(false)
     }
   }
 
-  function resizeTutorFromEdge(edge: ResizeEdge, deltaX: number, deltaY: number, bounds: DOMRect) {
-    const minWidth = Math.min(320, window.innerWidth - 32)
-    const minHeight = Math.min(380, window.innerHeight - 32)
-    let { left, top, width, height } = bounds
-
-    if (edge.includes('w')) {
-      const fixedRight = bounds.right
-      width = Math.max(minWidth, Math.min(bounds.width - deltaX, fixedRight - 16))
-      left = fixedRight - width
-    } else if (edge.includes('e')) {
-      width = Math.max(minWidth, Math.min(bounds.width + deltaX, window.innerWidth - left - 16))
-    }
-
-    if (edge.includes('n')) {
-      const fixedBottom = bounds.bottom
-      height = Math.max(minHeight, Math.min(bounds.height - deltaY, fixedBottom - 16))
-      top = fixedBottom - height
-    } else if (edge.includes('s')) {
-      height = Math.max(minHeight, Math.min(bounds.height + deltaY, window.innerHeight - top - 16))
-    }
-
-    return { left, top, width, height }
-  }
-
-  function startTutorResize(edge: ResizeEdge, event: PointerEvent<HTMLButtonElement>) {
-    if (isTutorExpanded || event.button !== 0) return
-    const bounds = tutorPanelRef.current?.getBoundingClientRect()
-    if (!bounds) return
-
-    event.preventDefault()
-    event.stopPropagation()
-    tutorResizeRef.current = {
-      pointerId: event.pointerId,
-      edge,
-      startX: event.clientX,
-      startY: event.clientY,
-      left: bounds.left,
-      top: bounds.top,
-      width: bounds.width,
-      height: bounds.height,
-    }
-    event.currentTarget.setPointerCapture(event.pointerId)
-  }
-
-  function moveTutorResize(event: PointerEvent<HTMLButtonElement>) {
-    const resize = tutorResizeRef.current
-    if (!resize || resize.pointerId !== event.pointerId) return
-
-    const bounds = new DOMRect(resize.left, resize.top, resize.width, resize.height)
-    const size = resizeTutorFromEdge(
-      resize.edge,
-      event.clientX - resize.startX,
-      event.clientY - resize.startY,
-      bounds,
-    )
-    setPanelPosition({ left: size.left, top: size.top })
-    setPanelSize({ width: size.width, height: size.height })
-  }
-
-  function stopTutorResize(event: PointerEvent<HTMLButtonElement>) {
-    if (tutorResizeRef.current?.pointerId !== event.pointerId) return
-    tutorResizeRef.current = null
-    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
-      event.currentTarget.releasePointerCapture(event.pointerId)
+  async function generateHandTrace(caseIndex = selectedTraceCaseIndex) {
+    const chosenCase = generatedCases[caseIndex] ?? null
+    const result = await callStep<HandTrace>('hand-trace', {
+      testCase: chosenCase
+        ? {
+            title: chosenCase.title,
+            input: chosenCase.input,
+            expected: chosenCase.expected,
+          }
+        : null,
+    })
+    if (result) {
+      setHandTrace(result)
+      setTraceStep(0)
+      setShowAllTraceRows(false)
     }
   }
 
-  function resizeTutorWithKeyboard(edge: ResizeEdge, event: KeyboardEvent<HTMLButtonElement>) {
-    const delta = 16
-    const deltaX = edge.includes('e')
-      ? event.key === 'ArrowRight'
-        ? delta
-        : event.key === 'ArrowLeft'
-          ? -delta
-          : 0
-      : edge.includes('w')
-        ? event.key === 'ArrowRight'
-          ? -delta
-          : event.key === 'ArrowLeft'
-            ? delta
-            : 0
-        : 0
-    const deltaY = edge.includes('s')
-      ? event.key === 'ArrowDown'
-        ? delta
-        : event.key === 'ArrowUp'
-          ? -delta
-          : 0
-      : edge.includes('n')
-        ? event.key === 'ArrowDown'
-          ? -delta
-          : event.key === 'ArrowUp'
-            ? delta
-            : 0
-        : 0
-    if (deltaX === 0 && deltaY === 0) return
-
-    event.preventDefault()
-    const bounds = tutorPanelRef.current?.getBoundingClientRect()
-    if (!bounds) return
-    const size = resizeTutorFromEdge(edge, deltaX, deltaY, bounds)
-    setPanelPosition({ left: size.left, top: size.top })
-    setPanelSize({ width: size.width, height: size.height })
+  async function validateBruteForce() {
+    const result = await callStep<BruteForceFeedback>('validate-brute-force', {
+      approach: approach.trim(),
+    })
+    if (result) setBruteForceFeedback(result)
   }
 
-  function resetTutorPanel() {
-    setPanelPosition(null)
-    setPanelSize(null)
-    setIsTutorExpanded(false)
-    setPanelResetKey((current) => current + 1)
+  async function fetchOptimizeNudge() {
+    const result = await callStep<OptimizeNudge>('nudge-optimize', {
+      bruteForce: approach.trim(),
+    })
+    if (result) setOptimizeNudge(result)
+  }
+
+  async function validateOptimization() {
+    const result = await callStep<OptimizeFeedback>('validate-optimize', {
+      bruteForce: approach.trim(),
+      optimization: optimization.trim(),
+    })
+    if (result) setOptimizeFeedback(result)
+  }
+
+  async function validatePlan() {
+    const result = await callStep<PlanFeedback>('validate-plan', {
+      plan: plan.trim(),
+    })
+    if (result) {
+      setPlanFeedback(result)
+      if (result.status === 'ready') {
+        setPlanReady(true)
+      }
+    }
+  }
+
+  function checkTestCase(index: number) {
+    const target = generatedCases[index]
+    if (!target) return
+    const isMatch = normalizeAnswer(caseAnswers[index] ?? '') === normalizeAnswer(target.expected)
+    setCaseResults((current) => current.map((val, i) => (i === index ? isMatch : val)))
+  }
+
+  function askTutor(promptText: string) {
+    setDraft(promptText)
+    tutorPanel.restore()
+  }
+
+  function openCodeFloating() {
+    setIsCodeFloating(true)
+    codePanel.restore()
   }
 
   async function connectApiKey(event: FormEvent<HTMLFormElement>) {
@@ -439,9 +418,11 @@ function App() {
         planReady,
         language,
         problem: problem.trim(),
-        notes: activeStageNotes().trim(),
+        notes: activeStage === 'hand-trace' ? traceNotes.trim() : summary?.summary ?? '',
         initialApproach: approach.trim(),
+        optimization: optimization.trim(),
         pseudocode: plan.trim(),
+        code: code.trim(),
       }
       const response = await fetch('/api/chat', {
         method: 'POST',
@@ -479,16 +460,42 @@ function App() {
     }
   }
 
-  function askTutor(promptText: string) {
-    setDraft(promptText)
-    setIsTutorMinimized(false)
-  }
-
   function openKeyDialog() {
     setKeyDraft('')
     setKeyError('')
     setShowApiKey(false)
     setKeyDialogOpen(true)
+  }
+
+  function renderStepError(action: StepAction, retry?: () => void) {
+    const error = stepErrors[action]
+    if (!error) return null
+    return (
+      <div className="step-error" role="alert">
+        <span>{error}</span>
+        {retry && (
+          <button className="text-button" type="button" onClick={retry}>
+            Retry
+          </button>
+        )}
+      </div>
+    )
+  }
+
+  function renderMissingProblemNotice() {
+    if (hasProblem) return null
+    return (
+      <div className="coach-note notice-banner">
+        <span className="note-icon" aria-hidden="true">!</span>
+        <p>
+          Paste a problem statement in{' '}
+          <button className="inline-link-button" type="button" onClick={() => goToStage('rephrase')}>
+            Step 01
+          </button>{' '}
+          to generate tailored guidance for this step.
+        </p>
+      </div>
+    )
   }
 
   function renderStage() {
@@ -497,272 +504,677 @@ function App() {
         return (
           <>
             <div className="section-heading">
-              <span className="eyebrow">01 · PLAIN-LANGUAGE REPHRASE</span>
-              <h2>Put the problem in your own words</h2>
-              <p>Clarify the inputs, outputs, and constraints before thinking about a solution.</p>
+              <span className="eyebrow">01 · PLAIN-LANGUAGE SUMMARY</span>
+              <h2>Paste your problem to get a clear summary</h2>
+              <p>Start with the full problem statement. Stepwise translates it into plain English with zero solution hints.</p>
             </div>
             <div className="writing-form">
-              <label htmlFor="rephrase-notes">Your plain-language summary</label>
+              <label htmlFor="problem-statement">Problem statement</label>
               <textarea
-                id="rephrase-notes"
-                value={rephraseNotes}
-                onChange={(event) => setRephraseNotes(event.target.value)}
-                placeholder="What are you given, and what are you asked to find?"
-                rows={5}
+                id="problem-statement"
+                value={problem}
+                onChange={(event) => updateProblem(event.target.value)}
+                placeholder="Paste any LeetCode, interview, or DSA problem statement here..."
+                rows={6}
               />
               <div className="stage-actions">
                 <button
                   className="button button-primary"
                   type="button"
-                  onClick={() => goToStage('test-cases')}
+                  disabled={!hasProblem || busyAction !== null}
+                  onClick={generateSummary}
                 >
-                  Next: Explore test cases <span aria-hidden="true">→</span>
+                  {busyAction === 'summarize'
+                    ? 'Summarizing…'
+                    : summary
+                      ? 'Regenerate summary'
+                      : 'Summarize in plain text'}
+                  <span aria-hidden="true">→</span>
                 </button>
-                <button
-                  className="text-button"
-                  type="button"
-                  onClick={() => askTutor('Help me clarify this problem in plain language without suggesting an approach.')}
-                >
-                  Ask tutor to clarify
-                </button>
+                {hasProblem && (
+                  <button
+                    className="text-button"
+                    type="button"
+                    onClick={() => updateProblem('')}
+                  >
+                    Clear problem
+                  </button>
+                )}
               </div>
             </div>
+            {renderStepError('summarize', generateSummary)}
+            {summary && (
+              <div className="rephrase-card-block">
+                <div className="rephrase-card">
+                  <span className="sparkle" aria-hidden="true">✳</span>
+                  <div className="summary-content">
+                    <span className="feedback-label">Plain-language summary</span>
+                    <p>{summary.summary}</p>
+                  </div>
+                </div>
+                {(summary.inputs || summary.goal) && (
+                  <div className="summary-grid">
+                    {summary.inputs && (
+                      <div className="summary-mini-card">
+                        <span className="eyebrow">WHAT YOU ARE GIVEN</span>
+                        <p>{summary.inputs}</p>
+                      </div>
+                    )}
+                    {summary.goal && (
+                      <div className="summary-mini-card">
+                        <span className="eyebrow">WHAT TO FIND</span>
+                        <p>{summary.goal}</p>
+                      </div>
+                    )}
+                  </div>
+                )}
+                {summary.keyRules.length > 0 && (
+                  <ul className="summary-rules">
+                    {summary.keyRules.map((rule, index) => (
+                      <li key={`${index}-${rule}`}>{rule}</li>
+                    ))}
+                  </ul>
+                )}
+                <div className="stage-actions">
+                  <button
+                    className="button button-primary"
+                    type="button"
+                    onClick={() => {
+                      goToStage('test-cases')
+                      if (generatedCases.length === 0 && busyAction === null && apiKey) {
+                        void generateTestCases()
+                      }
+                    }}
+                  >
+                    Next: Generate test cases <span aria-hidden="true">→</span>
+                  </button>
+                </div>
+              </div>
+            )}
           </>
         )
+
       case 'test-cases':
         return (
           <>
             <div className="section-heading">
-              <span className="eyebrow">02 · SMALL &amp; EDGE TEST CASES</span>
-              <h2>Sketch a few cases to verify the rules</h2>
-              <p>Include a tiny happy path, an empty or missing input, and a tricky edge case.</p>
+              <span className="eyebrow">02 · TEST YOUR UNDERSTANDING</span>
+              <h2>Practice with tailored test cases</h2>
+              <p>Generated from your problem statement to highlight normal, minimal, and tricky edge cases.</p>
             </div>
-            <div className="writing-form">
-              <label htmlFor="case-notes">Test cases &amp; expected outputs</label>
-              <textarea
-                id="case-notes"
-                value={caseNotes}
-                onChange={(event) => setCaseNotes(event.target.value)}
-                placeholder={'1. Small normal case:\n2. Empty / missing case:\n3. Edge case:'}
-                rows={6}
-              />
-              <div className="stage-actions">
-                <button
-                  className="button button-primary"
-                  type="button"
-                  onClick={() => goToStage('hand-trace')}
-                >
-                  Next: Trace it by hand <span aria-hidden="true">→</span>
-                </button>
+            {renderMissingProblemNotice()}
+            <div className="stage-actions section-actions-top">
+              <button
+                className="button button-primary"
+                type="button"
+                disabled={!hasProblem || busyAction !== null}
+                onClick={generateTestCases}
+              >
+                {busyAction === 'test-cases'
+                  ? 'Generating test cases…'
+                  : generatedCases.length > 0
+                    ? 'Regenerate test cases'
+                    : 'Generate test cases'}
+                <span aria-hidden="true">→</span>
+              </button>
+              {generatedCases.length > 0 && (
                 <button
                   className="text-button"
                   type="button"
-                  onClick={() => askTutor('Suggest 3 small test cases (happy path, missing input, edge case) without solving them or naming an algorithm.')}
+                  onClick={() => goToStage('hand-trace')}
                 >
-                  Ask tutor for cases
+                  Next: Trace it by hand →
                 </button>
-              </div>
+              )}
             </div>
+            {renderStepError('test-cases', generateTestCases)}
+            {generatedCases.length > 0 && (
+              <div className="case-list">
+                {generatedCases.map((testCase, index) => (
+                  <article className="case-card" key={`${testCase.title}-${index}`}>
+                    <div className="case-title-row">
+                      <div className="case-number">{String(index + 1).padStart(2, '0')}</div>
+                      <div>
+                        <h3>{testCase.title}</h3>
+                        <span className="case-kind">{testCase.kind}</span>
+                      </div>
+                      {caseResults[index] === true && (
+                        <span className="case-correct" aria-label="Correct">✓</span>
+                      )}
+                    </div>
+                    <div className="case-data-single">
+                      <span className="case-label">Input</span>
+                      <pre className="case-input-block"><code>{testCase.input}</code></pre>
+                    </div>
+                    {testCase.hint && <p className="case-hint">{testCase.hint}</p>}
+                    <form
+                      className="case-answer"
+                      onSubmit={(event) => {
+                        event.preventDefault()
+                        checkTestCase(index)
+                      }}
+                    >
+                      <label htmlFor={`case-answer-${index}`}>Your expected output</label>
+                      <div className="answer-controls">
+                        <input
+                          id={`case-answer-${index}`}
+                          value={caseAnswers[index] ?? ''}
+                          onChange={(event) => {
+                            const nextVal = event.target.value
+                            setCaseAnswers((current) =>
+                              current.map((val, i) => (i === index ? nextVal : val)),
+                            )
+                            setCaseResults((current) =>
+                              current.map((val, i) => (i === index ? null : val)),
+                            )
+                          }}
+                          placeholder="Type what you expect..."
+                        />
+                        <button className="button button-small" type="submit">
+                          Check
+                        </button>
+                        <button
+                          className="text-button"
+                          type="button"
+                          onClick={() =>
+                            setRevealedExpected((current) =>
+                              current.map((val, i) => (i === index ? !val : val)),
+                            )
+                          }
+                        >
+                          {revealedExpected[index] ? 'Hide' : 'Show'} answer
+                        </button>
+                      </div>
+                      {caseResults[index] === false && (
+                        <span className="answer-feedback">
+                          Not an exact match — double-check formatting or trace it in Step 03.
+                        </span>
+                      )}
+                      {caseResults[index] === true && (
+                        <span className="answer-feedback answer-correct">
+                          Exact match. Nice trace.
+                        </span>
+                      )}
+                      {revealedExpected[index] && (
+                        <p className="expected-reveal">
+                          <span>Expected:</span> <code>{testCase.expected}</code>
+                        </p>
+                      )}
+                    </form>
+                  </article>
+                ))}
+              </div>
+            )}
           </>
         )
-      case 'hand-trace':
+
+      case 'hand-trace': {
+        const visibleRows = handTrace
+          ? showAllTraceRows
+            ? handTrace.rows
+            : handTrace.rows.slice(0, traceStep + 1)
+          : []
+        const activeRow = handTrace ? handTrace.rows[traceStep] : null
+        const atEnd = handTrace ? traceStep >= handTrace.rows.length - 1 : false
+
         return (
           <>
             <div className="section-heading">
-              <span className="eyebrow">03 · MANUAL HAND TRACE</span>
-              <h2>Walk through one case step by step</h2>
-              <p>Track what changes at each step before picking data structures or code.</p>
+              <span className="eyebrow">03 · VISUAL HAND TRACE</span>
+              <h2>Step through how the problem unfolds</h2>
+              <p>Generate an interactive step-by-step table to see how state changes at each iteration.</p>
             </div>
-            <div className="writing-form">
-              <label htmlFor="trace-notes">Trace scratchpad</label>
+            {renderMissingProblemNotice()}
+            {generatedCases.length > 0 && (
+              <div className="trace-case-picker" role="group" aria-label="Choose a test case to trace">
+                {generatedCases.map((testCase, index) => (
+                  <button
+                    key={`${testCase.title}-${index}`}
+                    type="button"
+                    className={`picker-chip${selectedTraceCaseIndex === index ? ' active' : ''}`}
+                    onClick={() => setSelectedTraceCaseIndex(index)}
+                  >
+                    {String(index + 1).padStart(2, '0')} · {testCase.title}
+                  </button>
+                ))}
+              </div>
+            )}
+            <div className="stage-actions section-actions-top">
+              <button
+                className="button button-primary"
+                type="button"
+                disabled={!hasProblem || busyAction !== null}
+                onClick={() => generateHandTrace(selectedTraceCaseIndex)}
+              >
+                {busyAction === 'hand-trace'
+                  ? 'Building trace table…'
+                  : handTrace
+                    ? 'Regenerate trace'
+                    : 'Generate hand-trace table'}
+                <span aria-hidden="true">→</span>
+              </button>
+              {handTrace && (
+                <button
+                  className="text-button"
+                  type="button"
+                  onClick={() => goToStage('brute-force')}
+                >
+                  Next: Try a first approach →
+                </button>
+              )}
+            </div>
+            {renderStepError('hand-trace', () => generateHandTrace(selectedTraceCaseIndex))}
+            {handTrace && (
+              <div className="trace-board">
+                <div className="trace-topline">
+                  <div>
+                    <span className="trace-dot" />
+                    <strong>{handTrace.title}</strong>
+                  </div>
+                  <div className="trace-topline-actions">
+                    <button
+                      className="text-button"
+                      type="button"
+                      onClick={() => setShowAllTraceRows((current) => !current)}
+                    >
+                      {showAllTraceRows ? 'Step mode' : 'Show all steps'}
+                    </button>
+                    <button
+                      className="text-button"
+                      type="button"
+                      onClick={() => {
+                        setShowAllTraceRows(false)
+                        setTraceStep(0)
+                      }}
+                    >
+                      Reset
+                    </button>
+                  </div>
+                </div>
+                {handTrace.summary && <p className="trace-summary">{handTrace.summary}</p>}
+                <div className="trace-table-wrap">
+                  <table className="trace-table">
+                    <thead>
+                      <tr>
+                        <th>#</th>
+                        <th>Action</th>
+                        {handTrace.columns.map((column) => (
+                          <th key={column}>{column}</th>
+                        ))}
+                        <th>Why</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {visibleRows.map((row, index) => {
+                        const isCurrent = !showAllTraceRows && index === traceStep
+                        return (
+                          <tr
+                            key={`${index}-${row.action}`}
+                            className={isCurrent ? 'trace-row-active' : undefined}
+                            onClick={() => {
+                              setShowAllTraceRows(false)
+                              setTraceStep(index)
+                            }}
+                          >
+                            <td className="trace-step-num">{index + 1}</td>
+                            <td className="trace-action-cell">{row.action}</td>
+                            {handTrace.columns.map((_, colIndex) => (
+                              <td key={colIndex} className="trace-state-cell">
+                                {row.cells[colIndex] ?? '—'}
+                              </td>
+                            ))}
+                            <td className="trace-note-cell">{row.note}</td>
+                          </tr>
+                        )
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+                <div className="trace-action">
+                  <div className="trace-step-controls">
+                    <button
+                      className="button button-small"
+                      type="button"
+                      disabled={showAllTraceRows || traceStep === 0}
+                      onClick={() => setTraceStep((current) => Math.max(0, current - 1))}
+                    >
+                      ← Prev
+                    </button>
+                    <span className="trace-counter">
+                      {showAllTraceRows
+                        ? `All ${handTrace.rows.length} steps shown`
+                        : `Step ${traceStep + 1} of ${handTrace.rows.length}`}
+                    </span>
+                    {!atEnd && !showAllTraceRows ? (
+                      <button
+                        className="button button-primary"
+                        type="button"
+                        onClick={() =>
+                          setTraceStep((current) =>
+                            Math.min(handTrace.rows.length - 1, current + 1),
+                          )
+                        }
+                      >
+                        Next step <span aria-hidden="true">→</span>
+                      </button>
+                    ) : (
+                      <button
+                        className="button button-primary"
+                        type="button"
+                        onClick={() => goToStage('brute-force')}
+                      >
+                        Try a first approach <span aria-hidden="true">→</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+                {activeRow && !showAllTraceRows && (
+                  <div className="trace-feedback">
+                    <strong>Step {traceStep + 1}:</strong> {activeRow.note}
+                  </div>
+                )}
+              </div>
+            )}
+            <div className="writing-form trace-scratchpad">
+              <label htmlFor="trace-notes">Your own trace notes (optional)</label>
               <textarea
                 id="trace-notes"
                 value={traceNotes}
                 onChange={(event) => setTraceNotes(event.target.value)}
-                placeholder="Write down the state after each step of your example..."
+                placeholder="Jot down anything you noticed while tracing..."
+                rows={3}
+              />
+            </div>
+          </>
+        )
+      }
+
+      case 'brute-force':
+        return (
+          <>
+            <div className="section-heading">
+              <span className="eyebrow">04 · VALIDATE YOUR FIRST APPROACH</span>
+              <h2>How would you solve it first?</h2>
+              <p>Describe your simplest working idea. Stepwise validates correctness and spots repeated work.</p>
+            </div>
+            {renderMissingProblemNotice()}
+            <div className="writing-form">
+              <label htmlFor="approach">Your first approach</label>
+              <textarea
+                id="approach"
+                value={approach}
+                onChange={(event) => {
+                  setApproach(event.target.value)
+                  setBruteForceFeedback(null)
+                }}
+                placeholder="What would you check first? What loops or repeated scans would you do?"
                 rows={6}
               />
               <div className="stage-actions">
                 <button
                   className="button button-primary"
                   type="button"
-                  onClick={() => goToStage('brute-force')}
+                  disabled={!hasProblem || !approach.trim() || busyAction !== null}
+                  onClick={validateBruteForce}
                 >
-                  Next: Try a first approach <span aria-hidden="true">→</span>
-                </button>
-                <button
-                  className="text-button"
-                  type="button"
-                  onClick={() => askTutor('Check my hand trace for the current example without jumping ahead to an optimization.')}
-                >
-                  Check my trace
+                  {busyAction === 'validate-brute-force' ? 'Validating…' : 'Validate my approach'}
+                  <span aria-hidden="true">→</span>
                 </button>
               </div>
             </div>
-          </>
-        )
-      case 'brute-force':
-        return (
-          <>
-            <div className="section-heading">
-              <span className="eyebrow">04 · FIRST APPROACH</span>
-              <h2>Start with your own straightforward idea</h2>
-              <p>Write down the simplest working approach first. You can optimize afterward.</p>
-            </div>
-            <div className="writing-form">
-              <label htmlFor="approach">Describe your first approach</label>
-              <textarea
-                id="approach"
-                value={approach}
-                onChange={(event) => setApproach(event.target.value)}
-                placeholder="What would you check first? What gets repeated?"
-                rows={5}
-              />
-              <div className="stage-actions">
+            {renderStepError('validate-brute-force', validateBruteForce)}
+            {bruteForceFeedback && (
+              <div
+                className={`feedback-card${bruteForceFeedback.status === 'solid' ? ' feedback-success' : ''}`}
+              >
+                <span className="feedback-label">
+                  {statusBadgeLabel(bruteForceFeedback.status)}
+                </span>
+                <p>{bruteForceFeedback.feedback}</p>
+                {bruteForceFeedback.bottleneck && (
+                  <p className="feedback-detail">
+                    <strong>Repeated work / cost:</strong> {bruteForceFeedback.bottleneck}
+                  </p>
+                )}
+                {bruteForceFeedback.guidingQuestion && (
+                  <p className="feedback-question">
+                    <strong>Think about:</strong> {bruteForceFeedback.guidingQuestion}
+                  </p>
+                )}
                 <button
-                  className="button button-primary"
+                  className="text-button"
                   type="button"
                   onClick={() => goToStage('optimize')}
                 >
-                  Next: Find a better way <span aria-hidden="true">→</span>
-                </button>
-                <button
-                  className="text-button"
-                  type="button"
-                  onClick={() => askTutor('Critique my first approach for correctness and repeated work, and ask one guiding question.')}
-                >
-                  Ask for a gentle critique
+                  Next: Find a better way →
                 </button>
               </div>
-            </div>
+            )}
           </>
         )
+
       case 'optimize':
         return (
           <>
             <div className="section-heading">
-              <span className="eyebrow">05 · OPTIMIZATION NOTES</span>
-              <h2>Spot wasted work and bottlenecks</h2>
-              <p>Look for repeated scans, redundant work, or state you can track directly.</p>
+              <span className="eyebrow">05 · OPTIMIZE &amp; VALIDATE</span>
+              <h2>Can you reduce the repeated work?</h2>
+              <p>Propose a better approach and validate it, or ask for one small directional nudge first.</p>
             </div>
-            <div className="writing-form">
-              <label htmlFor="optimize-notes">Optimization ideas</label>
+            {renderMissingProblemNotice()}
+            <div className="stage-actions section-actions-top">
+              <button
+                className="button button-small"
+                type="button"
+                disabled={!hasProblem || busyAction !== null}
+                onClick={fetchOptimizeNudge}
+              >
+                {busyAction === 'nudge-optimize' ? 'Thinking…' : 'Get a small nudge'}
+              </button>
+            </div>
+            {renderStepError('nudge-optimize', fetchOptimizeNudge)}
+            {optimizeNudge && (
+              <div className="hint-card">
+                <span className="hint-mark" aria-hidden="true">↗</span>
+                <div>
+                  <span className="feedback-label">Small nudge</span>
+                  <p>{optimizeNudge.hint}</p>
+                  {optimizeNudge.question && (
+                    <p className="feedback-question">{optimizeNudge.question}</p>
+                  )}
+                </div>
+              </div>
+            )}
+            <div className="writing-form optimize-form">
+              <label htmlFor="optimization">Your improved approach</label>
               <textarea
-                id="optimize-notes"
-                value={optimizeNotes}
-                onChange={(event) => setOptimizeNotes(event.target.value)}
-                placeholder="Which step is slow or repeated, and what could help you avoid it?"
-                rows={5}
+                id="optimization"
+                value={optimization}
+                onChange={(event) => {
+                  setOptimization(event.target.value)
+                  setOptimizeFeedback(null)
+                }}
+                placeholder="How would you avoid the repeated work or bottleneck?"
+                rows={6}
               />
               <div className="stage-actions">
                 <button
                   className="button button-primary"
                   type="button"
-                  onClick={() => goToStage('pseudocode')}
+                  disabled={!hasProblem || !optimization.trim() || busyAction !== null}
+                  onClick={validateOptimization}
                 >
-                  Next: Write your plan <span aria-hidden="true">→</span>
-                </button>
-                <button
-                  className="text-button"
-                  type="button"
-                  onClick={() => askTutor('Give me the smallest useful hint to optimize my current approach without full pseudocode or pattern names.')}
-                >
-                  Give me a small nudge
+                  {busyAction === 'validate-optimize' ? 'Validating…' : 'Validate better approach'}
+                  <span aria-hidden="true">→</span>
                 </button>
               </div>
             </div>
+            {renderStepError('validate-optimize', validateOptimization)}
+            {optimizeFeedback && (
+              <div
+                className={`feedback-card${optimizeFeedback.status === 'improved' ? ' feedback-success' : ''}`}
+              >
+                <span className="feedback-label">
+                  {statusBadgeLabel(optimizeFeedback.status)}
+                </span>
+                <p>{optimizeFeedback.feedback}</p>
+                {optimizeFeedback.remainingGap && (
+                  <p className="feedback-detail">
+                    <strong>Still to check:</strong> {optimizeFeedback.remainingGap}
+                  </p>
+                )}
+                {optimizeFeedback.guidingQuestion && (
+                  <p className="feedback-question">
+                    <strong>Think about:</strong> {optimizeFeedback.guidingQuestion}
+                  </p>
+                )}
+                <button
+                  className="text-button"
+                  type="button"
+                  onClick={() => goToStage('pseudocode')}
+                >
+                  Next: Write your plan →
+                </button>
+              </div>
+            )}
           </>
         )
+
       case 'pseudocode':
         return (
           <>
             <div className="section-heading">
-              <span className="eyebrow">06 · PLAN BEFORE CODE</span>
-              <h2>Explain your steps, not your syntax</h2>
-              <p>Draft a language-independent plan and ask the tutor to critique it without rewriting it.</p>
+              <span className="eyebrow">06 · PLAN / PSEUDOCODE SYNTAX</span>
+              <h2>Explain your exact steps before coding</h2>
+              <p>Write a clean, language-independent plan. Stepwise checks logic and edge cases without rewriting it.</p>
             </div>
+            {renderMissingProblemNotice()}
             <div className="writing-form">
-              <label htmlFor="plan">Your pseudocode plan</label>
+              <label htmlFor="plan">Your pseudocode / step-by-step plan</label>
               <textarea
                 id="plan"
+                className="mono-textarea"
                 value={plan}
-                onChange={(event) => setPlan(event.target.value)}
-                placeholder="Outline each step in plain English..."
+                onChange={(event) => {
+                  setPlan(event.target.value)
+                  setPlanFeedback(null)
+                  setPlanReady(false)
+                }}
+                placeholder={'1. Initialize state...\n2. Loop through...\n3. Handle edge case...\n4. Return result'}
                 rows={8}
               />
               <div className="stage-actions">
                 <button
                   className="button button-primary"
                   type="button"
+                  disabled={!hasProblem || !plan.trim() || busyAction !== null}
+                  onClick={validatePlan}
+                >
+                  {busyAction === 'validate-plan' ? 'Validating plan…' : 'Validate my plan'}
+                  <span aria-hidden="true">→</span>
+                </button>
+                <button
+                  className="text-button"
+                  type="button"
                   onClick={() => {
                     setPlanReady(true)
                     goToStage('code')
                   }}
                 >
-                  Mark plan ready &amp; continue <span aria-hidden="true">→</span>
-                </button>
-                <button
-                  className="text-button"
-                  type="button"
-                  onClick={() => askTutor('Critique my pseudocode plan for edge cases and bottlenecks without rewriting it.')}
-                >
-                  Ask tutor to critique
+                  Skip to code editor →
                 </button>
               </div>
             </div>
+            {renderStepError('validate-plan', validatePlan)}
+            {planFeedback && (
+              <div
+                className={`feedback-card${planFeedback.status === 'ready' ? ' feedback-success' : ''}`}
+              >
+                <span className="feedback-label">{statusBadgeLabel(planFeedback.status)}</span>
+                <p>{planFeedback.feedback}</p>
+                {planFeedback.edgeCases.length > 0 && (
+                  <ul className="summary-rules feedback-list">
+                    {planFeedback.edgeCases.map((item, index) => (
+                      <li key={`${index}-${item}`}>{item}</li>
+                    ))}
+                  </ul>
+                )}
+                {planFeedback.guidingQuestion && (
+                  <p className="feedback-question">
+                    <strong>Check:</strong> {planFeedback.guidingQuestion}
+                  </p>
+                )}
+                <button
+                  className="text-button"
+                  type="button"
+                  onClick={() => {
+                    setPlanReady(true)
+                    goToStage('code')
+                  }}
+                >
+                  Open the code editor →
+                </button>
+              </div>
+            )}
           </>
         )
+
       case 'code':
         return (
           <>
             <div className="section-heading">
-              <span className="eyebrow">07 · YOUR PLAN, IN CODE</span>
-              <h2>Translate your plan into code</h2>
-              <p>Pick a language and draft your implementation or ask the tutor for targeted feedback.</p>
+              <span className="eyebrow">07 · CODE WORKSPACE</span>
+              <h2>Write your code</h2>
+              <p>A proper monospace editor with line numbers and indentation. Pop it out to float, expand, and resize while you code.</p>
             </div>
-            <div className="code-controls">
-              <div className="language-tabs" role="group" aria-label="Programming language">
-                {languages.map((item) => (
+            {isCodeFloating ? (
+              <div className="docked-placeholder">
+                <span className="sparkle" aria-hidden="true">{'</>'}</span>
+                <div>
+                  <strong>Code editor is floating</strong>
+                  <p>Drag, expand, or resize it from any edge or corner while reading your steps or chatting with the tutor.</p>
+                </div>
+                <div className="stage-actions">
                   <button
-                    className={language === item ? 'language-tab active' : 'language-tab'}
-                    key={item}
+                    className="button button-small"
                     type="button"
-                    onClick={() => setLanguage(item)}
-                    aria-pressed={language === item}
+                    onClick={() => codePanel.restore()}
                   >
-                    {item}
+                    Show editor
                   </button>
-                ))}
+                  <button
+                    className="button button-primary"
+                    type="button"
+                    onClick={() => setIsCodeFloating(false)}
+                  >
+                    Dock inline
+                  </button>
+                </div>
               </div>
-            </div>
-            <div className="writing-form">
-              <label htmlFor="code-notes">Code draft ({language})</label>
-              <textarea
-                id="code-notes"
-                value={codeNotes}
-                onChange={(event) => setCodeNotes(event.target.value)}
-                placeholder={`Paste or draft your ${language} solution here...`}
-                rows={9}
+            ) : (
+              <CodeEditor
+                code={code}
+                language={language}
+                onChange={setCode}
+                onLanguageChange={setLanguage}
+                onPopOut={openCodeFloating}
+                onAskTutor={() =>
+                  askTutor(`Please review my ${language} code for bugs, edge cases, and clarity without naming the formal pattern yet.`)
+                }
               />
-              <div className="stage-actions">
-                <button
-                  className="button button-primary"
-                  type="button"
-                  onClick={revealPattern}
-                >
-                  Reveal the pattern <span aria-hidden="true">→</span>
-                </button>
-                <button
-                  className="text-button"
-                  type="button"
-                  onClick={() => askTutor(`Help me review or turn my plan into ${language} code.`)}
-                >
-                  Ask tutor about {language}
-                </button>
-              </div>
+            )}
+            <div className="stage-actions code-stage-footer">
+              <button
+                className="button button-primary"
+                type="button"
+                onClick={revealPattern}
+              >
+                Reveal the pattern <span aria-hidden="true">→</span>
+              </button>
             </div>
           </>
         )
+
       case 'reveal':
         return (
           <>
@@ -786,7 +1198,11 @@ function App() {
                   <button
                     className="button button-primary"
                     type="button"
-                    onClick={() => askTutor('Now that reveal is unlocked, name the formal pattern behind my problem, connect it to my reasoning, and share practical software examples.')}
+                    onClick={() =>
+                      askTutor(
+                        'Now that reveal is unlocked, name the formal pattern behind my problem, connect it to my reasoning, and share practical software examples.',
+                      )
+                    }
                   >
                     Ask tutor to explain the pattern <span aria-hidden="true">→</span>
                   </button>
@@ -828,17 +1244,18 @@ function App() {
           <nav className="stage-nav" aria-label="Learning stages">
             {stages.map((item) => {
               const isCurrent = activeStage === item.id
+              const isDone = stageDoneMap[item.id]
               const isVisited = visitedStages.includes(item.id)
               return (
                 <button
-                  className={`stage-link${isCurrent ? ' current' : ''}${isVisited && !isCurrent ? ' complete' : ''}`}
+                  className={`stage-link${isCurrent ? ' current' : ''}${(isDone || isVisited) && !isCurrent ? ' complete' : ''}`}
                   key={item.id}
                   type="button"
                   onClick={() => goToStage(item.id)}
                   aria-label={`${item.number} ${item.label}`}
                   aria-current={isCurrent ? 'step' : undefined}
                 >
-                  <span className="stage-marker">{isVisited && !isCurrent ? '✓' : item.number}</span>
+                  <span className="stage-marker">{isDone && !isCurrent ? '✓' : item.number}</span>
                   <span>{item.label}</span>
                 </button>
               )
@@ -846,11 +1263,15 @@ function App() {
           </nav>
           <div className="sidebar-bottom">
             <div className="progress-label">
-              <span>STAGES VISITED</span>
-              <span>{visitedStages.length} / {stages.length}</span>
+              <span>STAGES COMPLETED</span>
+              <span>{Object.values(stageDoneMap).filter(Boolean).length} / {stages.length}</span>
             </div>
             <div className="progress-track">
-              <span style={{ width: `${(visitedStages.length / stages.length) * 100}%` }} />
+              <span
+                style={{
+                  width: `${(Object.values(stageDoneMap).filter(Boolean).length / stages.length) * 100}%`,
+                }}
+              />
             </div>
             <div className="session-card">
               <span className="session-icon" aria-hidden="true">✳</span>
@@ -865,7 +1286,7 @@ function App() {
             <div className="breadcrumb">
               <span>Practice</span>
               <span aria-hidden="true">/</span>
-              <strong>Socratic session</strong>
+              <strong>{activeStageLabel}</strong>
             </div>
             <div className="topbar-actions">
               <button
@@ -924,12 +1345,13 @@ function App() {
               <div className="avatar" aria-label="Learner profile">L</div>
             </div>
           </header>
+
           <main>
             <div className="page-heading">
               <div>
                 <span className="eyebrow">YOUR PRACTICE SESSION</span>
                 <h1>Socratic DSA Tutor</h1>
-                <p>Work through any problem step by step, or ask a general question.</p>
+                <p>Paste a problem, reason through it step by step, and get guided feedback.</p>
               </div>
               <div className="problem-meta">
                 <span>OPEN SESSION</span>
@@ -940,91 +1362,68 @@ function App() {
 
             <div className="workspace">
               <section className="learning-panel" aria-label="Learning activity">
-                <div className="problem-card">
-                  <div className="problem-card-heading">
-                    <div className="problem-icon" aria-hidden="true">⌘</div>
-                    <div>
-                      <span className="eyebrow">ACTIVE PROBLEM (OPTIONAL)</span>
-                      <h2>Paste a problem statement</h2>
-                    </div>
-                    {problem.trim() && (
-                      <button
-                        className="text-button source-tag-button"
-                        type="button"
-                        onClick={() => setProblem('')}
-                      >
-                        Clear
-                      </button>
+                {activeStage !== 'rephrase' && hasProblem && (
+                  <div className="problem-bar">
+                    <button
+                      className="problem-bar-toggle"
+                      type="button"
+                      aria-expanded={problemBarOpen}
+                      onClick={() => setProblemBarOpen((current) => !current)}
+                    >
+                      <span className="problem-bar-label">PROBLEM</span>
+                      <span className="problem-bar-preview">
+                        {summary?.summary ?? problem}
+                      </span>
+                      <span className="problem-bar-action">
+                        {problemBarOpen ? 'Hide' : 'Show'}
+                      </span>
+                    </button>
+                    {problemBarOpen && (
+                      <div className="problem-bar-body">
+                        <p>{problem}</p>
+                        <button
+                          className="text-button"
+                          type="button"
+                          onClick={() => goToStage('rephrase')}
+                        >
+                          Edit in Step 01 →
+                        </button>
+                      </div>
                     )}
                   </div>
-                  <div className="writing-form">
-                    <label className="visually-hidden" htmlFor="problem-statement">
-                      Active problem statement
-                    </label>
-                    <textarea
-                      id="problem-statement"
-                      value={problem}
-                      onChange={(event) => setProblem(event.target.value)}
-                      placeholder="Paste any DSA or technical problem statement here to share it with your tutor, or leave blank for general Q&A..."
-                      rows={4}
-                    />
-                  </div>
-                </div>
+                )}
+
                 <section className="stage-card" aria-live="polite">
                   {renderStage()}
                 </section>
               </section>
 
-              <aside
-                key={panelResetKey}
-                ref={tutorPanelRef}
-                className={`tutor-panel${isTutorExpanded ? ' expanded' : ''}${isTutorMinimized ? ' minimized' : ''}`}
-                style={panelStyle}
-                aria-label="Socratic tutor"
-                aria-hidden={isTutorMinimized}
-                inert={isTutorMinimized}
+              <FloatingPanel
+                controller={tutorPanel}
+                className="tutor-panel"
+                ariaLabel="Socratic tutor"
+                panelName="tutor panel"
+                icon="✳"
+                title="Your tutor"
+                subtitle={
+                  <>
+                    <i /> Here to guide, not give answers
+                  </>
+                }
+                headerActions={
+                  <button
+                    className="more-button"
+                    type="button"
+                    onClick={openKeyDialog}
+                    aria-label="Change Gemini API key"
+                    title="Change Gemini API key"
+                  >
+                    ···
+                  </button>
+                }
+                launcherLabel="Your tutor"
+                launcherBadge={messages.length}
               >
-                <div
-                  className="tutor-header"
-                  onPointerDown={startTutorDrag}
-                  onPointerMove={moveTutorPanel}
-                  onPointerUp={stopTutorDrag}
-                  onPointerCancel={stopTutorDrag}
-                >
-                  <span className="drag-grip" aria-hidden="true" />
-                  <div className="tutor-avatar" aria-hidden="true">✳</div>
-                  <div><h2>Your tutor</h2><span><i /> Here to guide, not give answers</span></div>
-                  <div className="tutor-panel-controls">
-                    <button
-                      className="panel-control"
-                      type="button"
-                      onClick={() => setIsTutorExpanded((current) => !current)}
-                      aria-label={isTutorExpanded ? 'Restore tutor panel size' : 'Expand tutor panel'}
-                      title={isTutorExpanded ? 'Restore size' : 'Expand'}
-                    >{isTutorExpanded ? '▢' : '□'}</button>
-                    <button
-                      className="panel-control"
-                      type="button"
-                      onClick={resetTutorPanel}
-                      aria-label="Reset tutor panel size and position"
-                      title="Reset size and position"
-                    >↺</button>
-                    <button
-                      className="panel-control"
-                      type="button"
-                      onClick={() => setIsTutorMinimized(true)}
-                      aria-label="Minimize tutor panel"
-                      title="Minimize"
-                    >−</button>
-                    <button
-                      className="more-button"
-                      type="button"
-                      onClick={openKeyDialog}
-                      aria-label="Change Gemini API key"
-                      title="Change Gemini API key"
-                    >···</button>
-                  </div>
-                </div>
                 <div className="guardrail-banner">
                   <span aria-hidden="true">⌑</span>
                   <p>
@@ -1084,38 +1483,40 @@ function App() {
                   </div>
                 </form>
                 <p className="tutor-footnote">Gemini 3.5 Flash-Lite · key held in memory only until reload</p>
-                {!isTutorExpanded &&
-                  resizeHandles.map(({ edge, label }) => (
-                    <button
-                      key={edge}
-                      className={`resize-handle resize-${edge}`}
-                      type="button"
-                      aria-label={`Resize tutor panel from the ${label}`}
-                      onPointerDown={(event) => startTutorResize(edge, event)}
-                      onPointerMove={moveTutorResize}
-                      onPointerUp={stopTutorResize}
-                      onPointerCancel={stopTutorResize}
-                      onKeyDown={(event) => resizeTutorWithKeyboard(edge, event)}
-                    />
-                  ))}
-              </aside>
-              {isTutorMinimized && (
-                <button
-                  className="tutor-launcher"
-                  type="button"
-                  style={panelPositionStyle}
-                  onClick={() => setIsTutorMinimized(false)}
-                  aria-label="Restore tutor panel"
+              </FloatingPanel>
+
+              {isCodeFloating && (
+                <FloatingPanel
+                  controller={codePanel}
+                  className="code-floating-panel"
+                  ariaLabel="Floating code editor"
+                  panelName="code editor"
+                  icon="{}"
+                  title="Code editor"
+                  subtitle={`${language} · drag or resize to fit`}
+                  launcherLabel="Code editor"
+                  launcherClassName="code-launcher"
                 >
-                  <span className="launcher-mark" aria-hidden="true">✳</span>
-                  Your tutor
-                  <span className="launcher-count">{messages.length}</span>
-                </button>
+                  <div className="code-floating-body">
+                    <CodeEditor
+                      code={code}
+                      language={language}
+                      onChange={setCode}
+                      onLanguageChange={setLanguage}
+                      onDock={() => setIsCodeFloating(false)}
+                      isFloating
+                      onAskTutor={() =>
+                        askTutor(`Please review my ${language} code for bugs, edge cases, and clarity without naming the formal pattern yet.`)
+                      }
+                    />
+                  </div>
+                </FloatingPanel>
               )}
             </div>
           </main>
         </div>
       </div>
+
       {keyDialogOpen && (
         <div className="key-dialog-backdrop" style={textScaleStyle}>
           <section className="key-dialog" role="dialog" aria-modal="true" aria-labelledby="key-dialog-title">

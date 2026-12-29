@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url'
 import {
   SECURITY_HEADERS,
   handleChat,
+  handleStep,
   handleValidateKey,
 } from './lib/tutor-api.mjs'
 
@@ -30,6 +31,11 @@ export function createApp({ fetchImpl = fetch } = {}) {
 
   app.post('/api/chat', async (request, response) => {
     const result = await handleChat(request.body, { fetchImpl })
+    response.status(result.status).json(result.body)
+  })
+
+  app.post('/api/step', async (request, response) => {
+    const result = await handleStep(request.body, { fetchImpl })
     response.status(result.status).json(result.body)
   })
 
